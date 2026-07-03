@@ -11,6 +11,7 @@ from dateutil.relativedelta import relativedelta
 import matplotlib.pyplot as plt
 import matplotlib as mtplt
 from scipy.interpolate import interp1d
+import gc
 
 
 def extract_data(raster_file,with_std):
@@ -64,31 +65,46 @@ def calculate_residuals(raster_tss_data,raster_tsi_data,dates_nrt,dates_tsi,rela
     dates_tsi_dt = [datetime.datetime.strptime(d, '%Y-%m-%d') for d in dates_tsi]
     # Convert datetime objects to timestamps
     timestamps_tsi = [d.timestamp() for d in dates_tsi_dt]
-    # Create a function to interpolate along the time axis
-    interp_func = interp1d(timestamps_tsi, raster_tsi_data, axis=2, copy = False, kind='linear',fill_value="extrapolate")
-    raster_tsi_data = None
     # Convert date strings in dates_tss to datetime objects
     dates_tss_dt = [datetime.datetime.strptime(d, '%Y-%m-%d') for d in dates_nrt]
     # Convert datetime objects to timestamps
     timestamps_tss = [d.timestamp() for d in dates_tss_dt]
-    # Use the interpolation function to interpolate raster_tsi_data to the new time axis
-    # Define chunk size
+
+    # chunkwise calculation to save RAM
     chunk_size = 50
+    residuals = np.empty_like(raster_tss_data, dtype=np.float32)
+    x_size, y_size, _ = raster_tsi_data.shape
 
-    for i in range(0, len(timestamps_tss), chunk_size):
-        tss_chunk = timestamps_tss[i:i + chunk_size]
-        interpolated_tsi_chunk = interp_func(tss_chunk)
+    for x0 in range(0, x_size, chunk_size):
+        for y0 in range(0, y_size, chunk_size):
+            x1 = min(x0 + chunk_size, x_size)
+            y1 = min(y0 + chunk_size, y_size)
 
-        if relativ_prc_change:
-            interpolated_tsi_chunk[interpolated_tsi_chunk < 0] = np.nan
-            raster_tss_data[:, :, i:i + chunk_size][raster_tss_data[:, :, i:i + chunk_size] < 0] = np.nan
-            residual = raster_tss_data[:, :, i:i + chunk_size] - interpolated_tsi_chunk
-            np.divide(residual, interpolated_tsi_chunk, out=residual, where=interpolated_tsi_chunk != 0)
-            raster_tss_data[:, :, i:i + chunk_size] = residual * 100
-        else:
-            raster_tss_data[:, :, i:i + chunk_size] -= interpolated_tsi_chunk
+            tsi_block = raster_tsi_data[x0:x1, y0:y1, :]
+            tss_block = raster_tss_data[x0:x1, y0:y1, :]
 
-    return raster_tss_data
+            # Create a function to interpolate along the time axis
+            interp_func = interp1d(timestamps_tsi, tsi_block, axis=2, copy=False, kind='linear', fill_value="extrapolate")
+
+            for i in range(0, len(timestamps_tss), chunk_size):
+                tss_chunk = timestamps_tss[i:i+chunk_size]
+                interpolated = interp_func(tss_chunk)
+
+                if relativ_prc_change:
+                    interpolated[interpolated < 0] = np.nan
+                    tss_chunk_data = tss_block[:, :, i:i+chunk_size]
+                    tss_chunk_data[tss_chunk_data < 0] = np.nan
+                    res_chunk = tss_chunk_data - interpolated
+                    np.divide(res_chunk, interpolated, out=res_chunk, where=interpolated != 0)
+                    residuals[x0:x1, y0:y1, i:i+chunk_size] = res_chunk * 100
+                else:
+                    residuals[x0:x1, y0:y1, i:i+chunk_size] = tss_block[:, :, i:i+chunk_size] - interpolated
+
+            del tsi_block, tss_block
+            gc.collect()
+
+    return residuals
+
 
 
 def get_output_array_full(nrt_raster_data, threshold):
@@ -214,13 +230,13 @@ def plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, po
 
     # Extract dates and values
     dates = [ts[0] for ts in tss_time_series]
-    tss_vals = np.array([ts[1][0] for ts in tss_time_series])
+    tss_vals = np.array([ts[1] for ts in tss_time_series], dtype=float)
 
     # Interpolate TSI to TSS dates
     interpolated_tsi = np.interp(
         [d.toordinal() for d in dates],
         [d.toordinal() for d in [ts[0] for ts in tsi_time_series]],
-        [ts[1][0] for ts in tsi_time_series]
+        [ts[1] for ts in tsi_time_series]
     )
     tsi_vals = interpolated_tsi.copy()
 
