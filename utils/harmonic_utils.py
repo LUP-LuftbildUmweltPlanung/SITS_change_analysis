@@ -1,5 +1,4 @@
 import os
-import time
 import numpy as np
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
@@ -11,25 +10,12 @@ import gc
 import rasterstats
 import geopandas as gpd
 import rasterio
+from rasterio.windows import Window
 from utils.analysis_utils import *
 from utils.residuals_utils import *
-from utils.residuals_utils import extract_data
-from utils.residuals_utils import get_output_array_full
-from utils.residuals_utils import write_output_raster
-from utils.residuals_utils import slice_by_date
-from utils.residuals_utils import calculate_residuals
+from utils.helper_functions import *
 
-
-def format_time(seconds):
-    """Format the time in hours, minutes, and seconds."""
-    hours = seconds // 3600
-    minutes = (seconds % 3600) // 60
-    seconds = seconds % 60
-    return f"{int(hours)}h {int(minutes)}m {int(seconds)}s"
-
-startzeit = time.time()
-
-def process_point_timeseries(raster_tsi_path, raster_tss_path, points_path, save_fig,
+def process_point_timeseries(raster_tsi_path, raster_tss_path, points_path, save_fig, times_std=3,
                              uncertainty="prc", id_column="id", title="Time Series Comparison", ylab="Value"):
 
     points = gpd.read_file(points_path)
@@ -46,33 +32,55 @@ def process_point_timeseries(raster_tsi_path, raster_tss_path, points_path, save
         tsi_time_series = []
         for i, step in enumerate(data_tsi.transpose(2, 0, 1)):
             time = datetime.datetime.strptime(dates_tsi[i], '%Y-%m-%d').date()
-            values = rasterstats.point_query(point.geometry, step, affine=affine, interpolate='nearest')
-            tsi_time_series.append([time, np.nan if values[0] == -9999 else values])
+
+            value = rasterstats.point_query(point.geometry, step, affine=affine, interpolate="nearest")[0]
+            if value is None or value == -9999:
+                value = np.nan
+            else:
+                value = float(value)
+            tsi_time_series.append([time, value])
 
         tss_time_series = []
         for i, step in enumerate(data_tss.transpose(2, 0, 1)):
             time = datetime.datetime.strptime(dates_tss[i], '%Y-%m-%d').date()
-            values = rasterstats.point_query(point.geometry, step, affine=affine, interpolate='nearest')
-            tss_time_series.append([time, np.nan if values[0] == -9999 else values])
+            value = rasterstats.point_query(point.geometry, step, affine=affine, interpolate="nearest")[0]
+            if value is None or value == -9999:
+                value = np.nan
+            else:
+                value = float(value)
+            tss_time_series.append([time, value])
 
-        threshold = None
-        if with_std:
-            threshold = rasterstats.point_query(point.geometry, data_std, affine=affine, interpolate='nearest')[0]
+        # point: ein Punkt aus GeoDataFrame
+        col, row = ~affine * (point.geometry.x, point.geometry.y)
+        col = int(col)
+        row = int(row)
 
-        plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, point,
-                        with_std, save_fig, ylab, title, id_column)
+        data_value = rasterstats.point_query(point.geometry, data_std, affine=affine, interpolate='nearest')[0]
+        if data_value is not None:
+            threshold = abs(data_value * times_std)
+            plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, point,
+                            with_std, save_fig, ylab, title, id_column)
 
 
-def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_whole, vit_whole,vit_period,mosaic,times_std,start_date,end_date,period_length,process_folder,tsi_lst,tss_lst,points_path, **kwargs):
+def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_whole, vit_whole,vit_period,mosaic,
+             times_std,start_date,end_date,period_length,process_folder,tsi_lst,tss_lst,points_path, skip_months, **kwargs):
 
     temp_folder = process_folder + "/temp"
     proc_folder = process_folder + "/results"
 
+    # Create dictionaries to match the correct TSI and TSS raster
     if not tsi_lst or not tss_lst:
         tsi_lst = glob.glob(f"{temp_folder}/{project_name}/tiles_tsi/X*/*.tif")
         tss_lst = glob.glob(f"{temp_folder}/{project_name}/tiles_tss/X*/*.tif")
 
-    for raster_tsi, raster_tss in zip(tsi_lst, tss_lst):
+    tsi_dict = {extract_xy(p): p for p in tsi_lst if extract_xy(p) is not None}
+    tss_dict = {extract_xy(p): p for p in tss_lst if extract_xy(p) is not None}
+
+    common_keys = sorted(set(tsi_dict.keys()) & set(tss_dict.keys()))
+    for key in common_keys:
+        raster_tsi = tsi_dict[key]
+        raster_tss = tss_dict[key]
+
         print("###" * 10)
         print(f"TSI:  {raster_tsi}\nTSS:  {raster_tss}")
         output = raster_tss.replace(".tif", "_output")
@@ -91,11 +99,13 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         model[np.isnan(model)] = -32768
         write_output_raster(raster_tss, output, model, f"/model.tif", 1)
         model = None
+        gc.collect()
 
         nrt_raster_data = calculate_residuals(raster_tss_data, raster_tsi_data, dates_nrt, dates_tsi,prc_change)
 
         raster_tsi_data = None
         raster_tss_data = None
+        gc.collect()
 
         # nrt_raster_data = raster_tss_data
         print("###" * 10)
@@ -109,7 +119,6 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
 
         if "thresholding" in deviation:
             output_array_full, filtered = get_output_array_full(nrt_raster_data, threshold)
-            # filtered = np.array(filtered)
             if firstdate_whole == True:
                 output_array = calculate_firstdate_whole(output_array_full, dates_nrt, forest_mask)
                 write_output_raster(raster_tss, output, output_array, f"/first_date_threshold.tif", 1, "int32")
@@ -121,7 +130,8 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
                 print(f'finished calculating vitality for whole time period (residual related)\n')
             if vit_period == True:
                 calculate_vit_period(raster_tss, output, start_date, end_date, period_length, dates_nrt,
-                                     output_array_full, forest_mask, metrics, filtered, mode="thresholding")
+                                     output_array_full, forest_mask, metrics, filtered, mode="thresholding",
+                                    skip_months=skip_months)
 
         if "raw" in deviation:
             output_array_full = nrt_raster_data
@@ -136,7 +146,7 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
                 print(f'finished calculating vitality for whole time period (residual related)\n')
             if vit_period == True:
                 calculate_vit_period(raster_tss, output, start_date, end_date, period_length, dates_nrt,
-                                     output_array_full, forest_mask, metrics, mode="raw")
+                                     output_array_full, forest_mask, metrics, mode="raw", skip_months=skip_months)
 
         if "safe" in deviation:
             output_array_raw = nrt_raster_data
@@ -147,8 +157,16 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
             # clip to data range of int16
             output_array_raw = np.clip(output_array_raw, -32768, 32767)
             write_output_raster(raster_tss, output, output_array_raw, f"/residuals.tif", rasterio.open(raster_tss).count)
+            gc.collect()
+
         if deviation == ["safe"]:
             continue
+
+        # uncomment if you want to delete temp files directly so save storage
+        #os.remove(raster_tss)
+        #os.remove(raster_tsi)
+        nrt_raster_data = None
+        gc.collect()
 
     if mosaic == True:
 
@@ -166,15 +184,12 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         print(f"starting mosaicing for results")
         for file in file_lst:
             mosaic_files = glob.glob(file.replace(file.split("/")[-3],"X*"))
-            #print(file.replace(file.split("/")[-3],"X*"))
-            #print(mosaic_files)
             base = os.path.basename(file)
             output_filename = f"{proc_folder}/{project_name}/{base}"
             if "residuals.tif" in base:
                 mosaic_rasters(mosaic_files, output_filename, band_descriptions=dates_nrt)
             else:
                 mosaic_rasters(mosaic_files, output_filename)
-            #mosaic_rasters(mosaic_files, output_filename)
 
     if not points_path:
         print("No points_path provided; skipping point time series visualization.")
@@ -186,10 +201,11 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
                 raster_tss_path=raster_tss,
                 points_path=points_path,
                 save_fig=f"{proc_folder}/{project_name}",
+                times_std=times_std,
                 uncertainty="prc",  # or parameterize if needed
                 id_column="id",
                 title="Pixel Analysis",
-                ylab="Vitalitätsindex DSWI"
+                ylab="Vitalitätsindex DWSI"
             )
 
 
@@ -231,8 +247,3 @@ def mosaic_rasters(input_pattern, output_filename, band_descriptions=None):
     # Close the input files
     for src in src_files_to_mosaic:
         src.close()
-
-
-endzeit = time.time()
-print("###" * 10)
-print("process finished in "+str((endzeit-startzeit)/60)+" minutes")

@@ -123,7 +123,8 @@ def calculate_vit_whole(output_array_full, forest_mask, metrics=None):
 
 
 def calculate_vit_period(raster_tss, output, start_date, end_date, period_length,
-                             dates_nrt, output_array_full, forest_mask, metrics=None, filtered=None, mode=None):
+                             dates_nrt, output_array_full, forest_mask, metrics=None, filtered=None, mode=None,
+                          skip_months=[]):
     if metrics is None:
         metrics = ['median']
 
@@ -148,8 +149,8 @@ def calculate_vit_period(raster_tss, output, start_date, end_date, period_length
         sm_split = start_month.split(" ")
         em_split = end_month.split(" ")
 
-        if sm_split[0] == 'December':
-            print(f"period started with December – skipped.")
+        if sm_split[0] in skip_months:
+            print(f"period started with {sm_split[0]} – skipped.")
             date = (datetime.strptime(date, '%Y-%m') + relativedelta(months=period_length)).strftime('%Y-%m')
             continue
 
