@@ -66,8 +66,8 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{temp_folder}/{project_name}/datacube-definition.prj")
 
-    cmd = f"sudo docker run -v {local_dir} -v {force_dir} davidfrantz/force " \
-           f"force-tile-extent {aoi} {force_skel} {temp_folder}/{project_name}/tile_extent.txt"
+    cmd = f"sudo docker run -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
+           f"force-tile-extent {aoi} -d {force_skel} -a {temp_folder}/{project_name}/tile_extent.txt"
 
     if hold == True:
         subprocess.run(['xterm','-hold','-e', cmd])
@@ -81,7 +81,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     os.makedirs(f"{mask_folder}/{project_name}", exist_ok=True)
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{mask_folder}/{project_name}/datacube-definition.prj")
 
-    cmd = f"sudo docker run -v {local_dir} davidfrantz/force " \
+    cmd = f"sudo docker run -v {local_dir} davidfrantz/force:latest " \
           f"force-cube -o {mask_folder}/{project_name} " \
           f"{aoi}"
 
@@ -92,7 +92,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
 
     ###mask mosaic
-    cmd = f"sudo docker run -v {local_dir} davidfrantz/force " \
+    cmd = f"sudo docker run -v {local_dir} davidfrantz/force:latest " \
           f"force-mosaic {mask_folder}/{project_name}"
 
     if hold == True:
@@ -111,8 +111,15 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     os.makedirs(f"{temp_folder}/{project_name}/tiles_tss", exist_ok=True)
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{temp_folder}/{project_name}/datacube-definition.prj")
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{temp_folder}/{project_name}/tiles_tss/datacube-definition.prj")
-    shutil.copy(f"{scripts_skel}/UDF_NoCom.prm", f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm")
+    #shutil.copy(f"{scripts_skel}/UDF_NoCom.prm", f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm")
     shutil.copy(f"{scripts_skel}/dswi_harmonic_tss.py",f"{temp_folder}/{project_name}/dswi_harmonic_tss.py")
+
+    tsa_param = f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm"
+    param_cmd = (
+        f'sudo docker run -v {local_dir} -v {force_dir} -u "$(id -u):$(id -g)" '
+        f'davidfrantz/force:latest force-parameter {tsa_param} UDF'
+    )
+    subprocess.run(['bash', '-lc', param_cmd], check=True)
 
     X_TILE_RANGE, Y_TILE_RANGE = extract_coordinates(f"{temp_folder}/{project_name}/tile_extent.txt")
 
@@ -147,10 +154,13 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
         # PROCESSING EXTENT AND RESOLUTION
         f'X_TILE_RANGE = 0 0':f'X_TILE_RANGE = {X_TILE_RANGE}',
         f'Y_TILE_RANGE = 0 0':f'Y_TILE_RANGE = {Y_TILE_RANGE}',
+        f'STREAMING = TRUE': f'STREAMING = FALSE',
         f'BLOCK_SIZE = 0':f'BLOCK_SIZE = {TSS_BLOCK_SIZE}',
         f'RESOLUTION = 10': f'RESOLUTION = {resolution}',
+        f'CHUNK_SIZE = 0 0': f'CHUNK_SIZE = 1000 1000',
         # SENSOR ALLOW-LIST
-        f'SENSORS = LND08 LND09 SEN2A SEN2B':f'SENSORS = {TSS_Sensors}',
+        f'SENSORS = LND08 LND09 SEN2A SEN2B SEN2C': f'SENSORS = {TSS_Sensors}',
+        f'TARGET_SENSOR = LNDLG': f'TARGET_SENSOR = SEN2L',
         f'SPECTRAL_ADJUST = FALSE':f'SPECTRAL_ADJUST = {tss_spectral_adjust}',
         # QAI SCREENING
         f'SCREEN_QAI = NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION':f'SCREEN_QAI = NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION',
@@ -168,7 +178,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Replace parameters in the file
     replace_parameters(f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm", replacements)
 
-    cmd = f"sudo docker run -it -v {local_dir} -v {force_dir} davidfrantz/force " \
+    cmd = f"sudo docker run -it -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
           f"force-higher-level {temp_folder}/{project_name}/dswi_harmonic_tss.prm"
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}"])
@@ -186,7 +196,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     os.makedirs(f"{temp_folder}/{project_name}/tiles_tsi", exist_ok=True)
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{temp_folder}/{project_name}/datacube-definition.prj")
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{temp_folder}/{project_name}/tiles_tsi/datacube-definition.prj")
-    shutil.copy(f"{scripts_skel}/UDF_NoCom.prm", f"{temp_folder}/{project_name}/dsw_harmonic_tsi.prm")
+    #shutil.copy(f"{scripts_skel}/UDF_NoCom.prm", f"{temp_folder}/{project_name}/dsw_harmonic_tsi.prm")
     if prc_change == True:
         shutil.copy(f"{scripts_skel}/dswi_harmonic_tsi_cv.py", f"{temp_folder}/{project_name}/dswi_harmonic_tsi.py")
     else:
@@ -226,6 +236,12 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Replace parameters in the file
     replace_parameters(f"{temp_folder}/{project_name}/dswi_harmonic_tsi.py", replacements)
 
+    tsi_param = f"{temp_folder}/{project_name}/dsw_harmonic_tsi.prm"
+    param_cmd = (
+        f'sudo docker run -v {local_dir} -v {force_dir} -u "$(id -u):$(id -g)" '
+        f'davidfrantz/force:latest force-parameter {tsi_param} UDF'
+    )
+    subprocess.run(['bash', '-lc', param_cmd], check=True)
 
     TSI_X_TILE_RANGE, TSI_Y_TILE_RANGE = extract_coordinates(f"{temp_folder}/{project_name}/tile_extent.txt")
     # Define replacements
@@ -241,13 +257,16 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
         f'NTHREAD_READ = 8': f'NTHREAD_READ = {TSI_NTHREAD_READ}',
         f'NTHREAD_COMPUTE = 22': f'NTHREAD_COMPUTE = {TSI_NTHREAD_COMPUTE}',
         f'NTHREAD_WRITE = 4': f'NTHREAD_WRITE = {TSI_NTHREAD_WRITE}',
+        f'STREAMING = TRUE': f'STREAMING = FALSE',
         # PROCESSING EXTENT AND RESOLUTION
         f'X_TILE_RANGE = 0 0': f'X_TILE_RANGE = {TSI_X_TILE_RANGE}',
         f'Y_TILE_RANGE = 0 0': f'Y_TILE_RANGE = {TSI_Y_TILE_RANGE}',
         f'BLOCK_SIZE = 0': f'BLOCK_SIZE = {TSI_BLOCK_SIZE}',
         f'RESOLUTION = 10': f'RESOLUTION = {resolution}',
+        f'CHUNK_SIZE = 0 0': f'CHUNK_SIZE = 1000 1000',
         # SENSOR ALLOW-LIST
-        f'SENSORS = LND08 LND09 SEN2A SEN2B': f'SENSORS = {TSI_Sensors}',
+        f'SENSORS = LND08 LND09 SEN2A SEN2B SEN2C': f'SENSORS = {TSI_Sensors}',
+        f'TARGET_SENSOR = LNDLG': f'TARGET_SENSOR = SEN2L',
         f'SPECTRAL_ADJUST = FALSE': f'SPECTRAL_ADJUST = {tsi_spectral_adjust}',
         # QAI SCREENING
         f'SCREEN_QAI = NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION': f'SCREEN_QAI = NODATA CLOUD_OPAQUE CLOUD_BUFFER CLOUD_CIRRUS CLOUD_SHADOW SNOW SUBZERO SATURATION',
