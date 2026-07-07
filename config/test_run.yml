@@ -1,0 +1,54 @@
+job:
+  name: test_run_pipeline
+  project_name: test_automatization
+
+inputs:
+  aoi: /rvt_mount/3DTests/data/harm_data/ilmenau.shp
+  points_path: null
+
+timeseries:
+  tss_sensors: "SEN2A SEN2B"
+  tss_date_range: "2018-07-01 2018-12-31"
+  tsi_sensors: "SEN2A SEN2B"
+  tsi_date_range: "2018-01-01 2018-06-30"
+
+analysis:
+  prc_change: true
+  deviation:
+    - raw
+    - thresholding
+  metrics:
+    - median
+  trend_whole: false
+  firstdate_whole: false
+  vit_whole: false
+  vit_period: true
+  mosaic: true
+  times_std: 3
+  start_date: "2018-06"
+  end_date: "2018-12"
+  period_length: 3
+
+runtime:
+  process_folder: /rvt_mount/process
+  force_dir: /force
+  tsi_lst: null
+  tss_lst: null
+
+filtering:
+  tss_above_noise: 0
+  tss_below_noise: 0
+  model: notrend
+  tsi_above_noise: 0
+  tsi_below_noise: 0
+  hold: false
+
+performance:
+  tss_nthread_read: 8
+  tss_nthread_compute: 15
+  tss_nthread_write: 6
+  tss_block_size: 3000
+  tsi_nthread_read: 8
+  tsi_nthread_compute: 15
+  tsi_nthread_write: 6
+  tsi_block_size: 3000
