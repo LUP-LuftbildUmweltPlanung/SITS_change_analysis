@@ -146,6 +146,26 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
                 print("###" * 10)
                 print(f'finished calculating vitality for whole time period (residual related)\n')
             if vit_period == True:
+                calculate_event_features_period(
+                    raster_tss=raster_tss,
+                    output=output,
+                    output_array_full=output_array_full,
+                    nrt_raster_data=nrt_raster_data,
+                    dates_nrt=dates_nrt,
+                    forest_mask=forest_mask,
+                    start_date=start_date,
+                    end_date=end_date,
+                    period_length=period_length,
+                    skip_months=skip_months,
+                    slope_scale_days=30,
+                    n_first_points=3,
+                    reset_valid_count=3,
+                    min_slope_points=3,
+                    min_plateau_points=5,
+                    plateau_threshold=5,
+                    plateau_stable_changes=2,
+                    block_rows=100
+                )
                 calculate_vit_period(raster_tss, output, start_date, end_date, period_length, dates_nrt,
                                      output_array_full, forest_mask, metrics, mode="thresholding",
                                     skip_months=skip_months, residuals=nrt_raster_data)
