@@ -28,10 +28,13 @@ analysis:
   start_date: "2018-06"
   end_date: "2018-12"
   period_length: 3
+  skip_months:
+    - December
 
 runtime:
   process_folder: /rvt_mount/process
   force_dir: /force
+  force_ard_dir: /force/C1/L2/ard
   tsi_lst: null
   tss_lst: null
 

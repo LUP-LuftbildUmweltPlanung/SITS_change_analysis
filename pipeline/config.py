@@ -95,11 +95,13 @@ def build_compute_args(config: dict[str, Any]) -> tuple[dict[str, Any], dict[str
         "start_date": analysis["start_date"],
         "end_date": analysis["end_date"],
         "period_length": analysis["period_length"],
+        "skip_months": analysis.get("skip_months", []),
     }
 
     advanced_params = {
         "process_folder": runtime["process_folder"],
         "force_dir": runtime["force_dir"],
+        "force_ard_dir": runtime.get("force_ard_dir"),
         "tsi_lst": runtime.get("tsi_lst"),
         "tss_lst": runtime.get("tss_lst"),
         "TSS_ABOVE_NOISE": filtering["tss_above_noise"],

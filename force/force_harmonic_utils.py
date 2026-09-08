@@ -5,6 +5,28 @@ import shutil
 import geopandas as gpd
 from pathlib import Path
 
+
+def run_force_command(command, hold):
+    """Run FORCE directly, or in a retained xterm for interactive debugging."""
+    if hold:
+        subprocess.run(
+            [
+                'xterm',
+                '-fa',
+                'Monospace',
+                '-fs',
+                '10',
+                '-hold',
+                '-e',
+                'bash',
+                '-lc',
+                command,
+            ],
+            check=True,
+        )
+    else:
+        subprocess.run(['bash', '-lc', command], check=True)
+
 def replace_parameters(filename, replacements):
     with open(filename, 'r') as f:
         content = f.read()
@@ -49,7 +71,9 @@ def check_and_reproject_shapefile(shapefile_path, target_epsg=3035):
 def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_DATE_RANGE,Model,prc_change,process_folder,force_dir,TSS_ABOVE_NOISE,TSS_BELOW_NOISE,TSI_ABOVE_NOISE,TSI_BELOW_NOISE,hold,TSS_NTHREAD_READ,TSS_NTHREAD_COMPUTE,
                    TSS_NTHREAD_WRITE,TSS_BLOCK_SIZE,TSI_NTHREAD_READ,TSI_NTHREAD_COMPUTE,TSI_NTHREAD_WRITE,TSI_BLOCK_SIZE,**kwargs):
 
+    force_ard_dir = kwargs.get("force_ard_dir") or f"{force_dir}/C1/L2/ard"
     force_dir = f"{force_dir}:{force_dir}"
+    docker_tty = "-it" if hold else ""
     local_dir = f"{os.sep + process_folder.split(os.sep)[1]}:{os.sep + process_folder.split(os.sep)[1]}"
     scripts_skel = f"{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/force/skel"
     force_skel = f"{scripts_skel}/force_cube_sceleton"
@@ -69,10 +93,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     cmd = f"sudo docker run -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
            f"force-tile-extent {aoi} -d {force_skel} -a {temp_folder}/{project_name}/tile_extent.txt"
 
-    if hold == True:
-        subprocess.run(['xterm','-hold','-e', cmd])
-    else:
-        subprocess.run(['xterm', '-e', cmd])
+    run_force_command(cmd, hold)
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}/{project_name}"])
 
@@ -85,20 +106,14 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
           f"force-cube -o {mask_folder}/{project_name} " \
           f"{aoi}"
 
-    if hold == True:
-        subprocess.run(['xterm','-hold','-e', cmd])
-    else:
-        subprocess.run(['xterm', '-e', cmd])
+    run_force_command(cmd, hold)
 
 
     ###mask mosaic
     cmd = f"sudo docker run -v {local_dir} davidfrantz/force:latest " \
           f"force-mosaic {mask_folder}/{project_name}"
 
-    if hold == True:
-        subprocess.run(['xterm','-hold','-e', cmd])
-    else:
-        subprocess.run(['xterm', '-e', cmd])
+    run_force_command(cmd, hold)
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{mask_folder}/{project_name}"])
 
@@ -141,7 +156,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Define replacements
     replacements = {
         # INPUT/OUTPUT DIRECTORIES
-        f'DIR_LOWER = NULL':f'DIR_LOWER = {force_dir.split(":")[0]}/FORCE/C1/L2/ard',
+        f'DIR_LOWER = NULL':f'DIR_LOWER = {force_ard_dir}',
         f'DIR_HIGHER = NULL':f'DIR_HIGHER = {temp_folder}/{project_name}/tiles_tss',
         f'DIR_PROVENANCE = NULL':f'DIR_PROVENANCE = {temp_folder}/{project_name}/provenance',
         # MASKING
@@ -178,14 +193,11 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Replace parameters in the file
     replace_parameters(f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm", replacements)
 
-    cmd = f"sudo docker run -it -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
+    cmd = f"sudo docker run {docker_tty} -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
           f"force-higher-level {temp_folder}/{project_name}/dswi_harmonic_tss.prm"
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}"])
-    if hold == True:
-        subprocess.run(['xterm', '-hold', '-e', cmd])
-    else:
-        subprocess.run(['xterm', '-e', cmd])
+    run_force_command(cmd, hold)
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}/{project_name}"])
     #analysis_tsi
@@ -247,7 +259,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Define replacements
     replacements = {
         # INPUT/OUTPUT DIRECTORIES
-        f'DIR_LOWER = NULL': f'DIR_LOWER = {force_dir.split(":")[0]}/FORCE/C1/L2/ard',
+        f'DIR_LOWER = NULL': f'DIR_LOWER = {force_ard_dir}',
         f'DIR_HIGHER = NULL': f'DIR_HIGHER = {temp_folder}/{project_name}/tiles_tsi',
         f'DIR_PROVENANCE = NULL': f'DIR_PROVENANCE = {temp_folder}/{project_name}/provenance',
         # MASKING
@@ -283,16 +295,12 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Replace parameters in the file
     replace_parameters(f"{temp_folder}/{project_name}/dsw_harmonic_tsi.prm", replacements)
 
-    cmd = f"sudo docker run -it -v {local_dir} -v {force_dir} davidfrantz/force " \
+    cmd = f"sudo docker run {docker_tty} -v {local_dir} -v {force_dir} davidfrantz/force " \
           f"force-higher-level {temp_folder}/{project_name}/dsw_harmonic_tsi.prm"
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}"])
-    if hold == True:
-        subprocess.run(['xterm', '-hold', '-e', cmd])
-    else:
-        subprocess.run(['xterm', '-e', cmd])
+    run_force_command(cmd, hold)
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}/{project_name}"])
 
     endzeit = time.time()
     print("FORCE-Processing beendet nach "+str((endzeit-startzeit)/60)+" Minuten")
-
