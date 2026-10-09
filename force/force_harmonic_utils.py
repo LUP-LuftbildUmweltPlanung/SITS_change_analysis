@@ -141,7 +141,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Define replacements
     replacements = {
         # INPUT/OUTPUT DIRECTORIES
-        f'DIR_LOWER = NULL':f'DIR_LOWER = {force_dir.split(":")[0]}/FORCE/C1/L2/ard',
+        f'DIR_LOWER = NULL':f'DIR_LOWER = {force_dir.split(":")[0]}/C1/L2/ard',
         f'DIR_HIGHER = NULL':f'DIR_HIGHER = {temp_folder}/{project_name}/tiles_tss',
         f'DIR_PROVENANCE = NULL':f'DIR_PROVENANCE = {temp_folder}/{project_name}/provenance',
         # MASKING
@@ -247,7 +247,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Define replacements
     replacements = {
         # INPUT/OUTPUT DIRECTORIES
-        f'DIR_LOWER = NULL': f'DIR_LOWER = {force_dir.split(":")[0]}/FORCE/C1/L2/ard',
+        f'DIR_LOWER = NULL': f'DIR_LOWER = {force_dir.split(":")[0]}/C1/L2/ard',
         f'DIR_HIGHER = NULL': f'DIR_HIGHER = {temp_folder}/{project_name}/tiles_tsi',
         f'DIR_PROVENANCE = NULL': f'DIR_PROVENANCE = {temp_folder}/{project_name}/provenance',
         # MASKING
