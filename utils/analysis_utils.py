@@ -24,7 +24,7 @@ def _apply_nodata_masking(a, forest_mask, clip=True):
 
     if clip:
         mask_special = np.isin(a, [5000, -32768])
-        a_clipped = np.clip(a, -4000, 4000)
+        a_clipped = np.clip(a, -200, 200)
         a_clipped[mask_special] = a[mask_special]
         a = a_clipped
 
