@@ -102,7 +102,20 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{mask_folder}/{project_name}"])
 
-
+    # adjust parameters based on sensors
+    sensors_combined = f"{TSS_Sensors} {TSI_Sensors}".upper()
+    if "SEN" in sensors_combined and "LND" not in sensors_combined:
+        resolution = 10
+    else:
+        resolution = 30
+    if "SEN" in TSI_Sensors and "LND" in TSI_Sensors:
+        tsi_spectral_adjust = "TRUE"
+    else:
+        tsi_spectral_adjust = "FALSE"
+    if "SEN" in TSS_Sensors and "LND" in TSS_Sensors:
+        tss_spectral_adjust = "TRUE"
+    else:
+        tss_spectral_adjust = "FALSE"
 
     #analysis_tss
     ###force param
@@ -122,21 +135,6 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     subprocess.run(['bash', '-lc', param_cmd], check=True)
 
     X_TILE_RANGE, Y_TILE_RANGE = extract_coordinates(f"{temp_folder}/{project_name}/tile_extent.txt")
-
-    # adjust parameters based on sensors
-    sensors_combined = f"{TSS_Sensors} {TSI_Sensors}".upper()
-    if "SEN" in sensors_combined and "LND" not in sensors_combined:
-        resolution = 10
-    else:
-        resolution = 30
-    if "SEN" in TSI_Sensors and "LND" in TSI_Sensors:
-        tsi_spectral_adjust = "TRUE"
-    else:
-        tsi_spectral_adjust = "FALSE"
-    if "SEN" in TSS_Sensors and "LND" in TSS_Sensors:
-        tss_spectral_adjust = "TRUE"
-    else:
-        tss_spectral_adjust = "FALSE"
 
     # Define replacements
     replacements = {
