@@ -14,9 +14,8 @@ end_date_pred_iso = (date.fromisoformat(end_date_pred) - start).days + 1
 
 start_date_ref = '2010-01-01'  # days since epoch (1970-01-01)
 end_date_ref = '2018-01-01'  # days since epoch (1970-01-01)
-start_date_ref_iso = (date.fromisoformat(start_date_ref) - start).days + 1
-end_date_ref_iso = (date.fromisoformat(end_date_ref) - start).days + 1
-dates_ref = range(start_date_ref_iso, end_date_ref_iso, 1)
+start_date_ref_days = (date.fromisoformat(start_date_ref) - start).days
+end_date_ref_days = (date.fromisoformat(end_date_ref) - start).days
 
 
 
@@ -52,6 +51,16 @@ def objective_full_notrend(x, a0, a1, b1, a2, b2, a3, b3):
 # - choose which model to use
 objective = objective_full
 
+RMSE_SCALE = 10  # std band is stored as Int16 -> 0.1 % resolution; divide by RMSE_SCALE when reading
+
+
+def rmse_prc(ytrain, y_fitted, n_params):
+    """RMSE of the relative residuals in percent, corrected for the degrees of freedom."""
+    ok = y_fitted > 0
+    r = (ytrain[ok] - y_fitted[ok]) / y_fitted[ok] * 100
+    dof = max(len(r) - n_params, 1)
+    return np.sqrt(np.nansum(r ** 2) / dof)
+
 def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     """
     inarray:   numpy.ndarray[nDates, nBands, nrows, ncols](Int16)
@@ -63,22 +72,13 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     nproc:     number of allowed processes/threads
     Write results into outarray.
     """
-    idx = np.argwhere(np.isin(dates, np.array(dates_ref)))
     inarray = inarray.astype(np.float32)
     inarray = inarray[:, :, 0, 0]
-    invalid = inarray == nodata
-    valid = np.where(inarray[:, 0] != nodata)[0]  # skip no data; just check first band
-    # print(valid)
-    if len(valid) == 0:
+    valid_obs = inarray[:, 0] != nodata  # skip no data; just check first band
+    if not valid_obs.any():
         return
-    inarray[invalid] = np.nan
-    #print(len(dates))
+    inarray[inarray == nodata] = np.nan
 
-
-    # prepare data
-    #inarray = inarray[:, :, 0, 0]
-    #inarray[inarray != nodata] = 0
-    #print(inarray[valid])
     sensor_list = np.unique(sensors)
     # band indices
     green = np.argwhere(bandnames == b'GREEN')[0][0]
@@ -120,17 +120,12 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     # ccci = ((inarray[:, bnir] - inarray[:, re1]) / (inarray[:, bnir] + inarray[:, re1])) / (
     #         (inarray[:, bnir] - inarray[:, red]) / (inarray[:, bnir] + inarray[:, red]))
 
-    dswi = dswi[idx]
-    dates = dates[idx]
-    #print(idx)
-    #print(valid)
-    #print(dswi.shape)
-    #ytrain = dswi[valid][np.isfinite(dswi[valid])]
-    #xtrain = dates[valid][np.isfinite(dswi[valid])]
-    ytrain = dswi[valid][np.logical_and(dswi[valid]<5,dswi[valid]>-5,np.isfinite(dswi[valid]))]
-    xtrain = dates[valid][np.logical_and(dswi[valid]<5,dswi[valid]>-5,np.isfinite(dswi[valid]))]
+    # all masks refer to the full time axis
+    sel = ((dates >= start_date_ref_days) & (dates <= end_date_ref_days)
+           & valid_obs & np.isfinite(dswi) & (dswi < 5) & (dswi > -5))
+    xtrain = dates[sel]
+    ytrain = dswi[sel]
 
-    #print(len(ytrain))
     # fit
     xtest = np.array(range(start_date_pred_iso, end_date_pred_iso, step))
 
@@ -145,13 +140,8 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
             print("no valid objective")
         ytest = objective_full_notrend(xtest, *popt)
         outarray[:-2] = ytest * 100
-        # RMSE of residuals in percent
         y_fitted = objective_full_notrend(xtrain, *popt)
-        residuals = ytrain - y_fitted
-        valid = y_fitted > 0
-        residuals_prc = np.full_like(residuals, np.nan)
-        residuals_prc[valid] = (residuals[valid] / y_fitted[valid]) * 100
-        outarray[-2:-1] = np.sqrt(np.nanmean(residuals_prc ** 2))
+        outarray[-2] = int(round(rmse_prc(ytrain, y_fitted, 7) * RMSE_SCALE))
         outarray[-1:] = 1
 
     elif len(xtrain) > 14:
@@ -164,13 +154,8 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
         else:
             print("no valid objective")
         outarray[:-2] = ytest * 100
-        # RMSE der Residuen in Prozent
         y_fitted = objective_advanced_notrend(xtrain, *popt)
-        residuals = ytrain - y_fitted
-        valid = y_fitted > 0
-        residuals_prc = np.full_like(residuals, np.nan)
-        residuals_prc[valid] = (residuals[valid] / y_fitted[valid]) * 100
-        outarray[-2:-1] = np.sqrt(np.nanmean(residuals_prc ** 2))
+        outarray[-2] = int(round(rmse_prc(ytrain, y_fitted, 5) * RMSE_SCALE))
         outarray[-1:] = 2
 
     elif len(xtrain) > 9:
@@ -183,13 +168,8 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
         else:
             print("no valid objective")
         outarray[:-2] = ytest * 100
-        # RMSE der Residuen in Prozent
         y_fitted = objective_simple_notrend(xtrain, *popt)
-        residuals = ytrain - y_fitted
-        valid = y_fitted > 0
-        residuals_prc = np.full_like(residuals, np.nan)
-        residuals_prc[valid] = (residuals[valid] / y_fitted[valid]) * 100
-        outarray[-2:-1] = np.sqrt(np.nanmean(residuals_prc ** 2))
+        outarray[-2] = int(round(rmse_prc(ytrain, y_fitted, 3) * RMSE_SCALE))
         outarray[-1:] = 3
 
     else:
