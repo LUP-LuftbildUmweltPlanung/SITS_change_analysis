@@ -123,10 +123,13 @@ def calculate_vit_whole(output_array_full, forest_mask, metrics=None):
 
 
 def calculate_vit_period(raster_tss, output, start_date, end_date, period_length,
-                             dates_nrt, output_array_full, forest_mask, metrics=None, filtered=None, mode=None,
-                          skip_months=[]):
+                             dates_nrt, output_array_full, forest_mask, metrics=None, mode=None,
+                          skip_months=[], residuals=None):
     if metrics is None:
         metrics = ['median']
+    if residuals is None:
+        # raw mode: output_array_full are the residuals, all-NaN means no valid observation
+        residuals = output_array_full
 
     month_map = {
         "january": "01", "february": "02", "march": "03", "april": "04",
@@ -155,12 +158,17 @@ def calculate_vit_period(raster_tss, output, start_date, end_date, period_length
             continue
 
         sliced_array = np.array(slice_by_date(output_array_full, dates_nrt, date, period_length))
-
-        if mode == "thresholding":
-            sliced_filter = slice_by_date(filtered, dates_nrt, date, period_length)
-            sliced_filter_2d = np.any(sliced_filter, axis=2)
+        sliced_residuals = slice_by_date(residuals, dates_nrt, date, period_length)
 
         date = (datetime.strptime(date, '%Y-%m') + relativedelta(months=period_length)).strftime('%Y-%m')
+
+        if sliced_array.shape[2] == 0:
+            print(f"no data for {start_month} - {end_month} – skipped.")
+            continue
+
+        # pixels without any valid observation in this period (e.g. permanent clouds)
+        no_observation = ~np.any(~np.isnan(sliced_residuals), axis=2)
+        sliced_residuals = None
 
         print("###" * 10)
         print(f'sliced array for {start_month} - {end_month}')
@@ -173,12 +181,8 @@ def calculate_vit_period(raster_tss, output, start_date, end_date, period_length
             print(f'  computing {metric} ...')
             a = _compute_metric(sliced_array, metric)
 
-            # Thresholding: NaN-Bereiche aus Filter übernehmen
-            if mode == "thresholding":
-                sliced_filter_2d_nan = np.logical_and(a == -32768, sliced_filter_2d)
-                a[sliced_filter_2d_nan] = -32768
-
             a = _apply_nodata_masking(a, forest_mask, clip=True)
+            a[no_observation] = -32768  # nodata instead of 5000 ("valid pixel, but nothing detected")
 
             suffix = f"/vit_{sm_split[1]}{sm_month}_{em_split[1]}{em_month}_{mode}_{metric}_v3.tif"
             write_output_raster(raster_tss, output, a, suffix, 1)

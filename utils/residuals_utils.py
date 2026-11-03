@@ -5,6 +5,7 @@ Created on Wed Feb 15 10:51:48 2023
 @author: benjaminstoeckigt
 """
 import rasterio
+from rasterio.windows import Window
 import numpy as np
 import datetime
 from dateutil.relativedelta import relativedelta
@@ -12,6 +13,39 @@ import matplotlib.pyplot as plt
 import matplotlib as mtplt
 from scipy.interpolate import interp1d
 import gc
+
+# must match RMSE_SCALE in force/skel/dswi_harmonic_tsi_cv.py
+STD_SCALE = 10
+
+
+def _band_dates(src, count):
+    """Dates (YYYY-MM-DD) and sensors from the band descriptions (YYYYMMDD_SENSOR) of the first `count` bands."""
+    dates_nrt = []
+    sens = []
+    for band in range(count):
+        date_string = src.descriptions[band][:8]
+        sen = src.descriptions[band][9:]
+        dt = datetime.datetime.strptime(date_string, '%Y%m%d')
+        sens.append(sen)
+        dates_nrt.append(dt.strftime("%Y-%m-%d"))
+    return dates_nrt, sens
+
+
+def extract_pixel_data(raster_file, row, col, with_std):
+    """
+    Reads the complete time series of a single pixel without loading the whole raster.
+    Same masking/scaling as extract_data.
+    Returns: values (time,), dates, std (NaN if with_std is False), model (NaN if with_std is False)
+    """
+    with rasterio.open(raster_file) as src:
+        count = src.count - 2 if with_std else src.count
+        dates_nrt, _ = _band_dates(src, count)
+        data = src.read(window=Window(col, row, 1, 1)).astype(np.float32)[:, 0, 0]
+
+    data[np.logical_or(data == -9999, data == 0)] = np.nan
+    if with_std:
+        return data[:count], dates_nrt, data[count] / STD_SCALE, data[count + 1]
+    return data[:count], dates_nrt, np.nan, np.nan
 
 
 def extract_data(raster_file,with_std):
@@ -22,42 +56,29 @@ def extract_data(raster_file,with_std):
         else:
             count = src.count
         
-        dates_nrt = []
-        sens = []
-        bands_to_read = []
-        for band in range(count): 
-            date_string = src.descriptions[band][:8]
-            sen = src.descriptions[band][9:]
-            dt = datetime.datetime.strptime(date_string, '%Y%m%d')
-            bands_to_read.append(band+1)
-            sens.append(sen)
-            dates_nrt.append(dt.strftime("%Y-%m-%d"))
+        dates_nrt, sens = _band_dates(src, count)
 
-            ## for faster inference skipping d,j,f, uncomment following lines and comment previous 3 lines
-            #month = dt.month
-            #if month not in [12,1,2]:
-                #bands_to_read.append(band+1)
-                #sens.append(sen)
-                #dates_nrt.append(dt.strftime("%Y-%m-%d"))
-        
-        nrt_raster_data = src.read(bands_to_read)
-        nrt_raster_data = nrt_raster_data.astype(float)
-        nrt_raster_data[np.logical_or(nrt_raster_data==-9999,nrt_raster_data==0)] = np.nan
-        ## force mask / wald = 0, nodata sentinel = -9999
-        
+        # band-wise reading directly into float32: no float64 copy and no full-size temporary masks
+        # force mask / wald = 0, nodata sentinel = -9999
+        nrt_raster_data = np.empty((count, src.height, src.width), dtype=np.float32)
+        for i in range(count):
+            band_data = src.read(i + 1).astype(np.float32)
+            band_data[(band_data == -9999) | (band_data == 0)] = np.nan
+            nrt_raster_data[i] = band_data
+
         if with_std == True:
             std_raster_data = src.read(count+1)
-            std_raster_data = std_raster_data.astype(float)
+            std_raster_data = std_raster_data.astype(np.float32)
             std_raster_data[np.logical_or(std_raster_data==-9999,std_raster_data==0)] = np.nan
+            std_raster_data = std_raster_data / STD_SCALE  # UDF stores the std band as value * 10 (Int16)
 
             model = src.read(count+2)
-            model = model.astype(float)
+            model = model.astype(np.float32)
             model[np.logical_or(model == -9999, model == 0)] = np.nan
         else:
             std_raster_data = []
             model = []
-        
-        
+
         return nrt_raster_data.transpose(1,2,0), dates_nrt, sens, std_raster_data, model
 
 def calculate_residuals(raster_tss_data,raster_tsi_data,dates_nrt,dates_tsi,relativ_prc_change):
@@ -121,6 +142,7 @@ def get_output_array_full(nrt_raster_data, threshold):
     for full, layer in enumerate(nrt_raster_data.transpose(2, 0, 1)):
         #print(f"Timestep {full} from {nrt_raster_data.shape[2]} processed ...")
 
+        layer_valid = ~np.isnan(layer)
         layer_belowth = layer < -threshold  # negative Anomalien
         layer_aboveth = layer > threshold  # positive Anomalien
         #layer_normal = np.logical_not(np.logical_or(layer_belowth, layer_aboveth))  # innerhalb normal
@@ -130,10 +152,10 @@ def get_output_array_full(nrt_raster_data, threshold):
         anomaly_bool_neg = np.logical_and(anomaly_count_neg != 3, layer_belowth)
         anomaly_count_neg[anomaly_bool_neg] += 1
 
-        reset_bool_neg = np.logical_and(anomaly_count_neg == 3, ~layer_belowth)
+        reset_bool_neg = np.logical_and(anomaly_count_neg == 3, np.logical_and(~layer_belowth, layer_valid))
         reset_count_neg[reset_bool_neg] += 1
 
-        count_up_reset_neg = np.logical_and(anomaly_count_neg != 3, np.logical_and(~layer_belowth, ~np.isnan(layer)))
+        count_up_reset_neg = np.logical_and(anomaly_count_neg != 3, np.logical_and(~layer_belowth, layer_valid))
         anomaly_count_neg[np.logical_or(reset_count_neg == 3, count_up_reset_neg)] = 0
 
         # === Positive Anomalien ===
@@ -141,10 +163,10 @@ def get_output_array_full(nrt_raster_data, threshold):
         anomaly_bool_pos = np.logical_and(anomaly_count_pos != 3, layer_aboveth)
         anomaly_count_pos[anomaly_bool_pos] += 1
 
-        reset_bool_pos = np.logical_and(anomaly_count_pos == 3, ~layer_aboveth)
+        reset_bool_pos = np.logical_and(anomaly_count_pos == 3, np.logical_and(~layer_aboveth, layer_valid))
         reset_count_pos[reset_bool_pos] += 1
 
-        count_up_reset_pos = np.logical_and(anomaly_count_pos != 3, np.logical_and(~layer_aboveth, ~np.isnan(layer)))
+        count_up_reset_pos = np.logical_and(anomaly_count_pos != 3, np.logical_and(~layer_aboveth, layer_valid))
         anomaly_count_pos[np.logical_or(reset_count_pos == 3, count_up_reset_pos)] = 0
 
         # Definieren von positiven und negativen Anomalien
@@ -206,23 +228,28 @@ def write_output_raster(nrt_raster,output, array, suffix, nbands, dtype='int16')
 
 
 def slice_by_date(output_array_full, dates_nrt, start_month, period_length):
-    # Convert dates to datetime objects
-    dates = [datetime.datetime.strptime(d, '%Y-%m-%d') for d in dates_nrt]
-    
-    # Find the indices of the start and end dates
-    start_date = datetime.datetime.strptime(start_month, '%Y-%m')
-    end_date = start_date + relativedelta(months=period_length)
+    dates = np.array(dates_nrt, dtype='datetime64[D]')
 
-    start_index = np.argmax(np.array(dates) >= start_date)
-    end_index = np.argmax(np.array(dates) >= end_date)
-    # Adjust end_index if it is out of range
-    if end_index == 0 and end_date > dates[-1]:
-        end_index = len(dates)
-    # Slice the output array based on the indices
-    sliced_array = output_array_full[:, :, start_index:end_index]
-    #sliced_array = output_array_full[:, :, start_index]
-    
-    return sliced_array
+    start_dt = datetime.datetime.strptime(start_month, '%Y-%m')
+    end_dt = start_dt + relativedelta(months=period_length)
+    start_date = np.datetime64(start_dt, 'D')
+    end_date = np.datetime64(end_dt, 'D')
+
+    # empty slice (shape[2] == 0) if no observation lies within the period
+    idx = np.where((dates >= start_date) & (dates < end_date))[0]
+    return output_array_full[:, :, idx]
+
+
+def classify_disturbance(residuals, threshold):
+    """
+    Classifies a single residual time series with the same logic as the pipeline.
+    Returns boolean arrays (negative disturbance, positive disturbance) over time.
+    """
+    residuals = np.asarray(residuals, dtype=np.float32)
+    confirmed, _ = get_output_array_full(residuals.reshape(1, 1, -1),
+                                         np.array([[threshold]], dtype=np.float32))
+    confirmed = ~np.isnan(confirmed[0, 0])
+    return confirmed & (residuals < 0), confirmed & (residuals > 0)
 
 
 def plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, points, with_std, save_fig, ylab, title, id_column):
@@ -232,13 +259,12 @@ def plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, po
     dates = [ts[0] for ts in tss_time_series]
     tss_vals = np.array([ts[1] for ts in tss_time_series], dtype=float)
 
-    # Interpolate TSI to TSS dates
-    interpolated_tsi = np.interp(
-        [d.toordinal() for d in dates],
-        [d.toordinal() for d in [ts[0] for ts in tsi_time_series]],
-        [ts[1] for ts in tsi_time_series]
-    )
-    tsi_vals = interpolated_tsi.copy()
+    # Interpolate TSI to TSS dates (linear, extrapolated - same as calculate_residuals)
+    tsi_dates = [ts[0] for ts in tsi_time_series]
+    tsi_raw = np.array([ts[1] for ts in tsi_time_series], dtype=float)
+    interp_func = interp1d([d.toordinal() for d in tsi_dates], tsi_raw, kind='linear',
+                           fill_value="extrapolate")
+    tsi_vals = interp_func([d.toordinal() for d in dates])
 
     # Define thresholds
     if uncertainty == "prc":
@@ -248,69 +274,12 @@ def plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, po
         threshold_upper = tsi_vals + threshold
         threshold_lower = tsi_vals - threshold
 
-    # Set up anomaly counters
-    anomaly_count_neg = 0
-    anomaly_count_pos = 0
-    reset_count_neg = 0
-    reset_count_pos = 0
-
-    anomaly_flags = np.full(len(tss_vals), False)
-    disturbance_flags_pos = np.full(len(tss_vals), False)
-    disturbance_flags_neg = np.full(len(tss_vals), False)
-
-    # check whether a point is vital, anomaly or part of positive/negative disturbance
-    for i in range(len(tss_vals)):
-        val = tss_vals[i]
-        if np.isnan(val):
-            continue
-
-        # Check for positive/negative anomaly
-        if val < threshold_lower[i]:
-            if anomaly_count_neg < 3:
-                anomaly_count_neg += 1
-            anomaly_count_pos = 0  # reset other
-
-            if anomaly_count_neg == 3:
-                # Mark current and 2 previous values
-                for j in range(i - 2, i + 1):
-                    if 0 <= j < len(tss_vals):
-                        anomaly_flags[j] = True
-                        disturbance_flags_neg[j] = True
-            elif anomaly_count_neg > 3:
-                anomaly_flags[i] = True
-                disturbance_flags_neg[i] = True
-
-            reset_count_neg = 0
-        elif val > threshold_upper[i]:
-            if anomaly_count_pos < 3:
-                anomaly_count_pos += 1
-            anomaly_count_neg = 0  # reset other
-
-            if anomaly_count_pos == 3:
-                for j in range(i - 2, i + 1):
-                    if 0 <= j < len(tss_vals):
-                        anomaly_flags[j] = True
-                        disturbance_flags_pos[j] = True
-            elif anomaly_count_pos > 3:
-                anomaly_flags[i] = True
-                disturbance_flags_pos[i] = True
-
-            reset_count_pos = 0
-        else:
-            # Normal values
-            if anomaly_count_neg < 3 and not np.isnan(val):
-                anomaly_count_neg = 0
-                reset_count_neg += 1
-                if reset_count_neg >= 3:
-                    anomaly_count_neg = 0
-                    reset_count_neg = 0
-
-            if anomaly_count_pos < 3 and not np.isnan(val):
-                anomaly_count_pos = 0
-                reset_count_pos += 1
-                if reset_count_pos >= 3:
-                    anomaly_count_pos = 0
-                    reset_count_pos = 0
+    # classification identical to the pipeline (calculate_residuals + get_output_array_full)
+    residuals = calculate_residuals(
+        tss_vals.copy().reshape(1, 1, -1), tsi_raw.reshape(1, 1, -1),
+        [d.strftime('%Y-%m-%d') for d in dates], [d.strftime('%Y-%m-%d') for d in tsi_dates],
+        uncertainty == "prc")[0, 0]
+    disturbance_flags_neg, disturbance_flags_pos = classify_disturbance(residuals, threshold)
 
     # --- Plotting ---
     plt.figure(figsize=(10, 5))
@@ -355,3 +324,4 @@ def plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, po
 
     if save_fig:
         plt.savefig(f'{save_fig}/pointID_{pid}.png', dpi=300)
+    plt.close()

@@ -1,13 +1,13 @@
 import os
 import numpy as np
-from datetime import datetime
+from datetime import datetime, date
 from dateutil.relativedelta import relativedelta
 import rasterio
 from rasterio.merge import merge
 import glob
+import shutil
 from scipy.stats import linregress
 import gc
-import rasterstats
 import geopandas as gpd
 import rasterio
 from rasterio.windows import Window
@@ -15,51 +15,56 @@ from utils.analysis_utils import *
 from utils.residuals_utils import *
 from utils.helper_functions import *
 
-def process_point_timeseries(raster_tsi_path, raster_tss_path, points_path, save_fig, times_std=3,
+def process_point_timeseries(raster_tsi_path, raster_tss_path, points, save_fig, times_std=3,
                              uncertainty="prc", id_column="id", title="Time Series Comparison", ylab="Value"):
+    """
+    Plots the TSI/TSS time series of all points lying within the given tile.
+    points: GeoDataFrame (or path to a vector file); reprojected to the CRS of the raster if necessary.
+    Returns the ids of the points that were plotted.
+    """
+    if isinstance(points, str):
+        points = gpd.read_file(points)
 
-    points = gpd.read_file(points_path)
+    with rasterio.open(raster_tss_path) as src:
+        affine, height, width, raster_crs = src.transform, src.height, src.width, src.crs
+
+    if points.crs is None:
+        print("WARNING: points have no CRS - assuming the CRS of the raster.")
+    elif raster_crs is not None and points.crs != raster_crs:
+        points = points.to_crs(raster_crs)
+
+    # points within this tile 
+    inside = []
+    for _, point in points.iterrows():
+        col, row = ~affine * (point.geometry.x, point.geometry.y)
+        col, row = int(np.floor(col)), int(np.floor(row))
+        if 0 <= row < height and 0 <= col < width:
+            inside.append((point, row, col))
+    if not inside:
+        return []
 
     with_std = uncertainty in ["std", "prc"]
 
-    data_tsi, dates_tsi, _, data_std, model = extract_data(raster_tsi_path, with_std)
-    data_tss, dates_tss, _, __, model = extract_data(raster_tss_path, with_std=False)
+    plotted = []
+    for point, row, col in inside:
+        pid = str(getattr(point, id_column))
 
-    with rasterio.open(raster_tss_path) as src:
-        affine = src.transform
+        # only the pixel of the point is read (all bands), not the complete tiles
+        tsi_values, dates_tsi, data_value, _ = extract_pixel_data(raster_tsi_path, row, col, with_std)
+        tss_values, dates_tss, _, __ = extract_pixel_data(raster_tss_path, row, col, with_std=False)
+        if np.isnan(data_value):
+            print(f"point {pid}: no valid model/std for this pixel - skipped.")
+            continue
 
-    for idx, point in points.iterrows():
-        tsi_time_series = []
-        for i, step in enumerate(data_tsi.transpose(2, 0, 1)):
-            time = datetime.datetime.strptime(dates_tsi[i], '%Y-%m-%d').date()
+        tsi_time_series = [[date.fromisoformat(d), float(v)] for d, v in zip(dates_tsi, tsi_values)]
+        tss_time_series = [[date.fromisoformat(d), float(v)] for d, v in zip(dates_tss, tss_values)]
 
-            value = rasterstats.point_query(point.geometry, step, affine=affine, interpolate="nearest")[0]
-            if value is None or value == -9999:
-                value = np.nan
-            else:
-                value = float(value)
-            tsi_time_series.append([time, value])
+        threshold = abs(data_value * times_std)
+        plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, point,
+                        with_std, save_fig, ylab, title, id_column)
+        plotted.append(pid)
 
-        tss_time_series = []
-        for i, step in enumerate(data_tss.transpose(2, 0, 1)):
-            time = datetime.datetime.strptime(dates_tss[i], '%Y-%m-%d').date()
-            value = rasterstats.point_query(point.geometry, step, affine=affine, interpolate="nearest")[0]
-            if value is None or value == -9999:
-                value = np.nan
-            else:
-                value = float(value)
-            tss_time_series.append([time, value])
-
-        # point: ein Punkt aus GeoDataFrame
-        col, row = ~affine * (point.geometry.x, point.geometry.y)
-        col = int(col)
-        row = int(row)
-
-        data_value = rasterstats.point_query(point.geometry, data_std, affine=affine, interpolate='nearest')[0]
-        if data_value is not None:
-            threshold = abs(data_value * times_std)
-            plot_timeseries(tsi_time_series, tss_time_series, threshold, uncertainty, point,
-                            with_std, save_fig, ylab, title, id_column)
+    return plotted
 
 
 def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_whole, vit_whole,vit_period,mosaic,
@@ -77,18 +82,30 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
     tss_dict = {extract_xy(p): p for p in tss_lst if extract_xy(p) is not None}
 
     common_keys = sorted(set(tsi_dict.keys()) & set(tss_dict.keys()))
-    for key in common_keys:
+    for key in sorted(set(tsi_dict.keys()) ^ set(tss_dict.keys())):
+        missing = "TSS" if key in tsi_dict else "TSI"
+        print(f"WARNING: tile {key} has no {missing} raster (FORCE incomplete?) - tile is skipped!")
+    # per tile raster products are only needed for these options; otherwise (e.g. only point plots) skip
+    needs_rasters = bool(firstdate_whole or vit_whole or vit_period or mosaic or "safe" in deviation)
+    if not needs_rasters:
+        print("No raster products requested - skipping tile processing.")
+
+    for key in (common_keys if needs_rasters else []):
         raster_tsi = tsi_dict[key]
         raster_tss = tss_dict[key]
 
         print("###" * 10)
         print(f"TSI:  {raster_tsi}\nTSS:  {raster_tss}")
-        output = raster_tss.replace(".tif", "_output")
-        if os.path.exists(output):
+        final_output = raster_tss.replace(".tif", "_output")
+        if os.path.exists(final_output):
             print("Output Folder in TSS aleady exists. Skipping Processing ...")
             continue
-        if not os.path.exists(output):
-            os.mkdir(output)
+        # results are written to a temporary folder and renamed when the tile is complete,
+        # so an aborted run never leaves a partial tile that would be skipped next time
+        output = final_output + "_tmp"
+        if os.path.exists(output):
+            shutil.rmtree(output)
+        os.mkdir(output)
 
         ## force mask / wald = 0, nodata sentinel = -9999
         residuals_nrt = None
@@ -118,7 +135,7 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         end_str = end_date.replace('-', '')
 
         if "thresholding" in deviation:
-            output_array_full, filtered = get_output_array_full(nrt_raster_data, threshold)
+            output_array_full, _ = get_output_array_full(nrt_raster_data, threshold)
             if firstdate_whole == True:
                 output_array = calculate_firstdate_whole(output_array_full, dates_nrt, forest_mask)
                 write_output_raster(raster_tss, output, output_array, f"/first_date_threshold.tif", 1, "int32")
@@ -130,8 +147,8 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
                 print(f'finished calculating vitality for whole time period (residual related)\n')
             if vit_period == True:
                 calculate_vit_period(raster_tss, output, start_date, end_date, period_length, dates_nrt,
-                                     output_array_full, forest_mask, metrics, filtered, mode="thresholding",
-                                    skip_months=skip_months)
+                                     output_array_full, forest_mask, metrics, mode="thresholding",
+                                    skip_months=skip_months, residuals=nrt_raster_data)
 
         if "raw" in deviation:
             output_array_full = nrt_raster_data
@@ -158,6 +175,8 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
             output_array_raw = np.clip(output_array_raw, -32768, 32767)
             write_output_raster(raster_tss, output, output_array_raw, f"/residuals.tif", rasterio.open(raster_tss).count)
             gc.collect()
+
+        os.rename(output, final_output)
 
         if deviation == ["safe"]:
             continue
@@ -195,18 +214,27 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         print("No points_path provided; skipping point time series visualization.")
     else:
         print("Starting point time series visualization")
-        for raster_tsi, raster_tss in zip(tsi_lst, tss_lst):
-            process_point_timeseries(
-                raster_tsi_path=raster_tsi,
-                raster_tss_path=raster_tss,
-                points_path=points_path,
-                save_fig=f"{proc_folder}/{project_name}",
+        save_dir = f"{proc_folder}/{project_name}"
+        os.makedirs(save_dir, exist_ok=True)
+        id_column = "id"
+        points = gpd.read_file(points_path)
+        plotted = set()
+        for key in common_keys:
+            plotted.update(process_point_timeseries(
+                raster_tsi_path=tsi_dict[key],
+                raster_tss_path=tss_dict[key],
+                points=points,
+                save_fig=save_dir,
                 times_std=times_std,
-                uncertainty="prc",  # or parameterize if needed
-                id_column="id",
+                uncertainty="prc" if prc_change else "std",
+                id_column=id_column,
                 title="Pixel Analysis",
                 ylab="Vitalitätsindex DWSI"
-            )
+            ))
+        not_plotted = [str(pid) for pid in points[id_column] if str(pid) not in plotted]
+        if not_plotted:
+            print(f"WARNING: no plot for point ids {not_plotted} "
+                  f"(outside of all tiles, wrong CRS or no valid model in the pixel).")
 
 
 def mosaic_rasters(input_pattern, output_filename, band_descriptions=None):
