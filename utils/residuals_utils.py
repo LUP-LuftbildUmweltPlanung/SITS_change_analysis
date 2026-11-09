@@ -48,7 +48,11 @@ def extract_pixel_data(raster_file, row, col, with_std):
     return data[:count], dates_nrt, np.nan, np.nan
 
 
-def extract_data(raster_file,with_std):
+def extract_data(raster_file,with_std,max_date=None):
+    """
+    max_date: ISO-Datum (YYYY-MM-DD); gesetzt = nur Szenen bis einschließlich max_date werden gelesen (as-of, Szenen sind
+    nach Datum sortiert). Standard None = alle Szenen.
+    """
     #raster_file=residuals_nrt
     with rasterio.open(raster_file) as src:
         if with_std == True:
@@ -57,11 +61,16 @@ def extract_data(raster_file,with_std):
             count = src.count
         
         dates_nrt, sens = _band_dates(src, count)
+        if max_date is not None:
+            n_keep = sum(d <= max_date for d in dates_nrt)
+            dates_nrt, sens = dates_nrt[:n_keep], sens[:n_keep]
+        else:
+            n_keep = count
 
         # band-wise reading directly into float32: no float64 copy and no full-size temporary masks
         # force mask / wald = 0, nodata sentinel = -9999
-        nrt_raster_data = np.empty((count, src.height, src.width), dtype=np.float32)
-        for i in range(count):
+        nrt_raster_data = np.empty((n_keep, src.height, src.width), dtype=np.float32)
+        for i in range(n_keep):
             band_data = src.read(i + 1).astype(np.float32)
             band_data[(band_data == -9999) | (band_data == 0)] = np.nan
             nrt_raster_data[i] = band_data

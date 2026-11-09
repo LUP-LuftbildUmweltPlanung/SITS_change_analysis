@@ -1,0 +1,481 @@
+================================================================================
+SITS_change_harmonic: Ablauf, Hyperparameter und Outputs
+(harmonic_main.py -> build_disturbances.py, Stand 2026-11-06)
+================================================================================
+
+Rahmen: Sentinel-2 L2A (FORCE-Datacube, ARD), 10 m, EPSG:3035, Modell "notrend".
+1 Pixel = 100 m2 (100 Pixel = 1 ha). Monate als YYYY-MM, Datumsangaben ISO.
+Alle Aussagen zu Qualität und Genauigkeit gelten ohne Validierung; die Flächen
+sind Ergebnis eines Schwellenverfahrens und müssen mit Referenzdaten geprüft
+werden. Nicht an echten FORCE-/Docker-Läufen getestet sind: DIR_MASK-Ersatz im
+FORCE-Lauf (use_in_force), echte Parquet-Schreibvorgänge in der Testumgebung
+(pyarrow dort nicht vorhanden; im SITSclass-Environment läuft es), sowie die
+Merkmale/Labels mit echten Referenzen.
+
+
+================================================================================
+1. ABLAUF
+================================================================================
+
+A. Pixelebene (harmonic_main.py, FORCE)
+---------------------------------------
+1.  Zeitreihen (FORCE): Aus Sentinel-2 L2A entstehen die Zeitreihen des DSWI und
+    der Zusatzindizes NBR, TCB, TCW. Wolken/Schatten sind über die QAI-Flags
+    maskiert. Das ist der TSS (Time Series Stack, ab footprint.start_date bis
+    paths.replay_end).
+2.  Harmonic Model (TSI): Je Pixel wird in der Referenzperiode
+    (detection.reference_period) ein Modell ohne Trend gefittet. Der TSI ist das
+    Modell auf einem 10-Tage-Raster plus Standardabweichung je Pixel.
+3.  Residuen: Je Szene nach der Referenzperiode wird das Modell auf das
+    Szenendatum interpoliert. Residuum = (Beobachtung - Modell) / Modell * 100
+    (prc_change = true, relative Abweichung in %).
+4.  Anomalieschwelle je Pixel: |Std * times_std| (times_std = 3).
+5.  Drei-Szenen-Regel: Ein Ereignis ist bestätigt, wenn 3 negativ auffällige
+    Szenen nacheinander auftreten; 3 normale Szenen setzen es zurück
+    (im Code fest verdrahtet, confirm_n = reset_n = 3).
+6.  vit_thresholding je Periode (1 Monat): Median der bestätigten Anomaliewerte
+    der Periode (positive und negative), auf +-200 begrenzt, als Int16
+    (Nachkommastellen werden zur Null hin abgeschnitten).
+        5000   = gültiges Waldpixel ohne bestätigte Anomalie
+        -32768 = Nodata (keine Beobachtung / außerhalb Maske)
+7.  Optional: FORCE-Verarbeitungsmaske = AOI UND Waldmaske
+    (forest_mask_ref.use_in_force = true). Nichtwaldpixel werden dann in FORCE
+    gar nicht prozessiert (Annahme: Nodata -32768; nicht verifiziert).
+8.  Zusatzindizes (NBR/TCB/TCW) werden nur zum Zeitpunkt der DSWI-Ereignisse
+    ausgewertet (z-Werte, z = (x - Modell) / sigma); DSWI bleibt der einzige
+    Detektor.
+
+    Mit config_path gesetzt: period_length = 1, skip_months = [], Start/Ende und
+    TSS/TSI-Bereich kommen aus der Config.
+
+B. As-of-Raster (harmonic(asof_end=...), aufgerufen aus build_disturbances.py)
+------------------------------------------------------------------------------
+9.  Für jeden Monat t von footprint.start_date bis paths.replay_end werden alle
+    Szenen NACH dem Monatsende verworfen (as-of: kein Blick in die Zukunft).
+    Das Referenzmodell bleibt fest (TSI wird nicht neu gefittet).
+10. Je Kachel und Monat entstehen Raster in
+    {out_root}/{config_id}/tiles/{tile}/asof_{YYYY-MM}/  (Namen siehe 3.).
+    Existiert der Monatsordner schon, wird er übersprungen (Wiederaufnahme);
+    geschrieben wird atomar (erst _tmp, dann Umbenennen).
+11. Monate ohne Szenen haben kein vit-Raster; im Replay gilt das als Nodata
+    (-32768 = keine Beobachtung).
+
+C. Replay in build_disturbances.py (Monat für Monat, auf den as-of-Rastern)
+---------------------------------------------------------------------------
+Vorbereitung: Projekt/AOI/Prozessordner kommen aus harmonic_main.py; die Kachel-
+liste (paths.tile_list) wird bei Fehlen aus den FORCE-Kacheln des Projekts
+erzeugt; project.json im Ausgabeordner verhindert Vermischung von Projekten.
+Kernkacheln = Kachelliste, dazu tile_buffer_rings Ringe Nachbarkacheln.
+
+Je Monat t:
+12. Qualifikation je Pixel: vit_thresholding liegt in [-200, qualify.max_value]
+    UND forest_mask_ref == 1.
+13. Persistenz (min_consecutive_periods = k): Ein Pixel kommt erst in den
+    Fußabdruck, wenn es in k aufeinanderfolgenden Perioden qualifiziert war.
+    - Periode mit Qualifikation: Folge +1.
+    - Periode mit gültigem vit aber ohne Qualifikation: Folge wird 0.
+    - Periode ohne Beobachtung (vit = -32768): Folge bleibt unverändert.
+    Erkennungsmonat (qualify_month_index) = erster Monat der bestätigenden
+    Folge (rückwirkend), Aufnahme in den Fußabdruck aber erst im Bestätigungs-
+    monat (as-of).
+14. Verfall unbestätigter Kandidaten (candidate_expiry_months = X): Ein
+    Kandidat (Pixel mit Erkennungsmonat, aber in keiner Fläche mit ID) wird nach
+    X beobachteten Monaten ohne erneute Qualifikation vergessen
+    (qualify_month_index = -32768, n_periods_qualified = 0). Pixel, die einmal
+    in einer Fläche mit ID lagen, verfallen nie. Monate ohne Beobachtung zählen
+    nicht zu X.
+15. Kumulativer Fußabdruck: Alle Pixel mit Erkennungsmonat und Wald = 1, ohne
+    Pixel archivierter Flächen (Barriere). Er schrumpft nie, außer durch
+    Archivierung, Verfall der Kandidaten und Nichtwald. Optional Morphologie
+    (Default aus).
+16. Labeln: Zusammenhängende Pixel (neighborhood 8 oder 4) werden über
+    Kachelgrenzen verbunden (scipy.ndimage.label + Union-Find).
+17. Größenfilter: Nur Flächen mit n_pixels >= min_pixels (netto Wald, also ohne
+    Nichtwald-Löcher) bleiben; 100 Pixel = 1 ha.
+18. Abgleich mit dem Vormonat (deterministisch über Pixelüberlappung):
+    - Neue Fläche übernimmt die älteste überlappende alte ID (kleinstes
+      first_detected, bei Gleichstand kleinere ID).
+    - Beanspruchen mehrere neue Flächen dieselbe ID: größte Überlappung behält
+      sie, die anderen bekommen neue IDs mit split_from.
+    - Nicht übernommene alte IDs bekommen merged_into (Status
+      "zusammengeführt").
+    - Ohne Überlappung: neue ID. Eine alte Fläche ohne neue Überlappung wird mit
+      Warnung als "verschwunden" markiert.
+    Eine Fläche tritt erst ins Register ein, wenn sie den Größenfilter besteht
+    (entry_month). first_detected = frühester Erkennungsmonat ihrer Pixel.
+19. Polygonisieren: Aus dem ID-Raster werden Polygone (rasterio.features.shapes,
+    Konnektivität 4) je ID erzeugt und über Kacheln vereinigt (Snapshots).
+20. Archivierung: Eine Fläche wird archiviert, wenn
+    Monat - Bezugsmonat >= lifetime_months (Bezug: lifetime_reference =
+    entry_month oder first_detected). Archivierte Pixel werden Barriere
+    (keine Ausdehnung, keine neue Fläche darauf), die Fläche bekommt keine
+    Snapshots und Merkmalszeilen mehr; letzte Geometrie und Zählung als
+    Nachbar (Pulse) bleiben.
+21. Merkmale (features.parquet): Je Fläche und Monat, in dem sie aktiv ist,
+    werden die Pixelwerte (aus den as-of-Rastern) über die Pixel der Fläche
+    aggregiert (Median, P10, P90, Anteile) plus Fläche, Umfang, Synchronität,
+    Vorgeschichte (hist) und Pulse Dynamic (Nachbarschaft). Alles as-of.
+22. Ausgaben schreiben (siehe 3.). Bestehende Ergebnisdateien werden nie
+    überschrieben (FileExistsError). Ausnahme beim Wiederholen des Replays: Die
+    Monatsraster pro Kachel (disturbance_id, qualify_*) bleiben stehen, wenn
+    sie inhaltsgleich sind; bei abweichendem Inhalt Abbruch.
+
+Danach (nicht Teil von build_disturbances.py): label_tools.py (Review-Layer,
+Referenzen, class_intervals) und build_training_table.
+
+
+================================================================================
+2. HYPERPARAMETER (config/frozen_config.yml) UND IHRE FOLGE
+================================================================================
+
+config_id = erste 12 Hex-Zeichen von SHA-256 über detection + footprint (inkl.
+Hash der Waldmaske). features_id = dasselbe über features. Jede Änderung in
+detection/footprint ergibt einen NEUEN Ausgabeordner {out_root}/{config_id}/;
+die as-of-Raster müssen dann dort neu berechnet oder aus einem alten Ordner
+kopiert werden (ohne disturbance_id_*, pixel_assignment_*,
+qualify_month_index_*, n_periods_qualified_*). Ein bestehender Ordner mit
+abweichendem detection/footprint/features-Inhalt bricht mit ValueError ab.
+Die Abschnitte labels und paths beeinflussen config_id nicht.
+
+2.1 Abschnitt detection (wirkt auf FORCE-/as-of-Lauf; neue config_id)
+---------------------------------------------------------------------
+reference_period   Referenzperiode des Harmonic Models (z. B. 2016-01-01 bis
+                   2018-05-30). Längere/besser passende Referenz = stabileres
+                   Modell; Änderungen verschieben alle Residuen.
+model              nur "notrend" erlaubt (sonst Abbruch).
+prc_change         true: relative Residuen in %. (false würde die Einheiten und
+                   damit max_value ändern.)
+times_std          Anomalieschwelle = times_std * Std je Pixel (3). Kleiner:
+                   mehr (auch schwächere) Anomalien, mehr Rauschen. Größer:
+                   weniger, nur starke Abweichungen.
+confirm_n,reset_n  fest 3, steht nur zur Dokumentation in der Config; andere
+                   Werte brechen load_config ab.
+step_days          fest 10 (Modellgitter), andere Werte brechen ab.
+extra_indices      [nbr, tcb, tcw]: Zusatzindizes. Leere Liste = nur DSWI, keine
+                   zusätzlichen FORCE-Läufe, keine z-Merkmale.
+sigma_min          Untergrenze von sigma je Index (Indexeinheiten); null = aus.
+                   Verhindert zu empfindliche z-Werte bei sehr kleinem sigma.
+min_scenes_current Mindestzahl gültiger Szenen für z_current in der Periode (2).
+                   Größer: weniger, aber robustere z_current-Werte (mehr NaN).
+
+2.2 Abschnitt footprint (wirkt auf Replay und teils FORCE; neue config_id)
+--------------------------------------------------------------------------
+start_date         Beginn von TSS und Replay (z. B. 2018-06-01).
+neighborhood       4 oder 8: Nachbarschaft beim Labeln. 8 verbindet auch
+                   diagonal (mehr/größere zusammenhängende Flächen), 4 trennt
+                   an Diagonalen.
+min_pixels         Größenfilter (netto Wald). 100 = 1 ha. Größer: weniger und
+                   größere Flächen, kleine Störungen fehlen. Kleiner: mehr
+                   kleine Flächen (mehr Rauschen).
+lifetime_months    Lebensdauer einer Fläche (24). Danach status = archiviert,
+                   Barriere, keine Merkmale/Snapshots mehr. Kleiner: Ereignis
+                   wird früher abgeschlossen, neue Störungen daneben bilden
+                   eigene Flächen; größer: Flächen leben/wachsen länger und
+                   verschmelzen eher mit späteren Störungen.
+lifetime_reference entry_month (Default) oder first_detected. Bezugsmonat der
+                   Lebensdauer. entry_month: Entstehung der Fläche mit ID;
+                   first_detected: erstes qualifiziertes Pixel (Flächen aus
+                   alten Einzelpixeln werden dann sofort archiviert).
+
+qualify:
+  source / scope   müssen vit_thresholding / period_median sein.
+  max_value        Schwelle in [-200, 0), Einheit % relative Abweichung (-40).
+                   Kleiner (z. B. -60): strenger, weniger Pixel/Flächen.
+                   Größer (z. B. -20): lockerer, mehr Pixel und Rauschen.
+  min_consecutive_periods (k, ganze Zahl >= 1, 1 = aus; Config: 2)
+                   Pixel braucht k Perioden in Folge. Größer: weniger
+                   Fehlalarme durch Einzelausreißer, Erkennung um k-1 Monate
+                   verzögert, kurze echte Störungen fallen heraus.
+  candidate_expiry_months (X, ganze Zahl >= 1 oder null = aus; Config: 3)
+                   Verfall von Kandidaten ohne Fläche nach X beobachteten
+                   Monaten. Kleiner: strenger, kein Ansammeln von Rauschen,
+                   aber langsam wachsende echte Störungen gehen verloren.
+                   Größer/null: Kandidaten sammeln sich über Jahre an
+                   (Flächen mit altem first_detected).
+
+forest_mask_ref:
+  path, version    Pflicht (sonst Abbruch). GeoTIFF/VRT, 1 = Wald, sonst 0;
+                   EPSG:3035, 10 m, Ursprung auf dem FORCE-Gitter (Toleranz 1 mm).
+                   Keine automatische Umprojektion/Resampling.
+  reference_note   Freitext (z. B. Bezugsjahr). Die Maske sollte den Zustand
+                   VOR den Störungen zeigen, sonst fehlen Kahlflächen.
+  use_in_force     true: FORCE-Maske = AOI UND Wald (spart Rechenzeit,
+                   Nichtwald ist dann Nodata); false: Maske wirkt nur im
+                   Fußabdruck.
+  strict_coverage  true: Abbruch, wenn eine Kachel nur teilweise von der Maske
+                   abgedeckt wird; false: fehlende Pixel zählen als Nichtwald
+                   (n_mask_missing).
+  (Pfad, Version, Notiz, use_in_force, strict_coverage und der SHA-256 der Maske
+  gehen in config_id und provenance ein.)
+
+morphology (Default aus; nur Platzhalter, nicht fachlich festgelegt):
+  opening_px       Opening (3x3), entfernt isolierte Pixel/dünne Ausläufer.
+  closing_px       Closing (3x3), schließt kleine Lücken.
+  majority_filter  3x3-Mehrheitsfilter (Pixel bleibt/entsteht bei >= 5 von 9).
+  fill_holes_max_px Löcher bis zu dieser Pixelzahl werden gefüllt.
+  Wirkt nur innerhalb einer Kachel; Nichtwald wird danach wieder entfernt.
+
+2.3 Abschnitt features (Replay-Merkmale; features_id; wirkt nicht auf die Flächen)
+---------------------------------------------------------------------------------
+share_thresholds   Schwellen für die Spalten *_share (Anteil Pixel jenseits der
+                   Schwelle; TCB oberhalb, sonst unterhalb): dswi_prc -40,
+                   nbr -3, tcw -3, tcb 3. Platzhalter, nicht festgelegt.
+min_valid_pixels   Mindestzahl gültiger Pixel je Fläche für Aggregate (30).
+                   Darunter NaN (die *_n_valid-Spalten bleiben).
+history_windows_months  [6, 12]: Fenster (Monate vor t0) der hist-Merkmale.
+min_scenes_history Mindestzahl gültiger Szenen für hist (3).
+pulse.radius_m     Radius der Nachbarschaft für Pulse (5000 m).
+pulse.window_months Zeitfenster (12) für "frische" Nachbarn.
+pulse.count_archived true: archivierte Nachbarn zählen mit.
+block_size_m       Kantenlänge des Blocks für block_id (20000 m), z. B. für
+                   räumlich getrenntes Train/Test.
+tile_buffer_rings  Ringe Nachbarkacheln um die Kernkacheln (1).
+perimeter_mode     nur "4edges_incl_holes" erlaubt (siehe Hinweis unten).
+
+HINWEISE:
+ - history_windows_months und min_scenes_history werden aus der Config an
+   harmonic() übergeben (as-of-Raster hist{W}_*). Sie liegen in features, nicht
+   in detection: Eine Änderung ergibt dieselbe config_id, der bestehende Ordner
+   bricht dann wegen abweichendem features-Inhalt mit ValueError ab. Dann einen
+   neuen out_root bzw. Ordner verwenden und die as-of-Raster neu berechnen
+   (die alten hist-Raster passen nicht zu den neuen Fenstern).
+ - perimeter_mode: nur "4edges_incl_holes" ist implementiert (Pixelkanten
+   zwischen Fläche und Nicht-Fläche, Löcher eingeschlossen); jeder andere Wert
+   bricht load_config ab.
+ - history_windows_months muss eine Liste ganzer Zahlen >= 1 sein,
+   min_scenes_history eine ganze Zahl >= 1.
+ - Eine Änderung in features führt bei bestehendem Ordner zum Abbruch
+   (features-Inhalt), da die features-Tabelle sonst nicht zu den Spalten passt.
+
+2.4 Abschnitt labels (label_tools.py; keine Wirkung auf config_id)
+------------------------------------------------------------------
+classes            Zulässige Klassen: kahlhieb, kalamitaetshieb, kalamitaet,
+                   keine_stoerung, unklar_gemischt (unklar_gemischt und mixed
+                   gehen nicht in die Trainingstabelle).
+min_overlap_share  Mindestanteil der Flächengeometrie, den Referenzen einer
+                   Klasse bedecken müssen, damit die Klasse vorgeschlagen wird
+                   (0,8); sonst gilt die Fläche als gemischt.
+review_scope       all: alle Flächen im Review-Layer; touching_reference: nur
+                   Flächen, die ein Referenzpolygon berühren.
+
+2.5 Abschnitt paths (keine Wirkung auf config_id)
+--------------------------------------------------
+out_root           Ausgabewurzel (Ordner {out_root}/{config_id}/).
+tile_list          Kernkacheln, eine je Zeile; fehlt die Datei, wird sie aus
+                   den FORCE-Kacheln des Projekts erzeugt.
+replay_end         Letzter Tag des letzten Replay-Monats (z. B. 2022-12-31).
+                   Das Replay ist durch den Monat beschränkt; die letzte
+                   Periode kann eine Folge (k) nicht mehr abschließen, wenn
+                   sie erst am Ende beginnt.
+
+2.6 harmonic_main.py (params / advanced_params, vom Nutzer gesetzt)
+-------------------------------------------------------------------
+Projekt, AOI und Prozessordner (project_name, aoi, process_folder, force_dir)
+werden auch von build_disturbances.py verwendet. Bei gesetztem config_path
+überschreibt die Config: TSS_DATE_RANGE, TSI_DATE_RANGE, prc_change, times_std,
+start_date/end_date, period_length = 1, skip_months = [], extra_indices,
+sigma_min, min_scenes_current, Model. Weitere FORCE-Parameter (TSS_Sensors,
+Noise-Filter, Thread-Zahlen, Blockgröße) wirken nur im FORCE-Lauf und sind kein
+Teil der config_id.
+
+
+================================================================================
+3. OUTPUTS
+================================================================================
+
+Alles unter {out_root}/{config_id}/ (z. B. disturbances/103f76d6a5ea/),
+CRS EPSG:3035, 10 m, nichts wird überschrieben.
+
+3.1 Verwaltungsdateien
+----------------------
+config.yml            Kopie der verwendeten Konfiguration.
+provenance.json       Erstlauf (run_id, UTC-Zeit, config_id, features_id,
+                      Git-Commit + dirty-Flag, Waldmaske inkl. SHA-256,
+                      Eingabepfade, FORCE-Parameter). Folgeläufe mit gleicher
+                      Config: provenance_{run_id}.json.
+project.json          Projektname und AOI; verhindert, dass ein Ordner mit
+                      einem anderen Projekt gefüllt wird.
+
+3.2 As-of-Raster je Kachel und Monat
+------------------------------------
+Ordner tiles/{tile}/asof_{YYYY-MM}/. Alle Werte gelten "bis Monatsende".
+Konventionen: Datumsraster Int16 = Tage seit 1970-01-01, -32768 = kein Wert.
+Merkmalsraster: 5000 = gültiges Waldpixel ohne Wert, -32768 = Nodata.
+
+Periodenraster (aus harmonic):
+  vit_{YYYYMM}_{YYYYMM}_thresholding_median_v3.tif
+        Periodenmedian der bestätigten Residuen in % (Int16, +-200).
+        Grundlage der Qualifikation.
+  z_event_{idx}_..., z_current_{idx}_..., z_n_scenes_{idx}_...
+        (idx = nbr, tcb, tcw) z-Werte des Ereignisses, z_current (Median von z
+        ab t0 bis Periodenende) und Zahl gültiger Szenen; z mal 100.
+  onset_/initial_drop_/slope_{...}_thresholding_min_v3.tif,
+  z_onset_{idx}_..., z_drop_{idx}_...
+        Ereignismerkmale der Periode.
+
+Raster des ersten Ereignisses je Pixel ({name}_asof_{YYYYMM}.tif, Int16):
+  confirm_date          Datum der 3. bestätigten Szene des ersten Ereignisses.
+  t0_date               Datum des ersten Zeitschritts des Ereignisses.
+  n_periods_confirmed   Perioden seit start_date mit >= 1 bestätigter negativer
+                        Anomalie (0 = keine; -32768 = außerhalb Maske).
+  dswi_initial_drop     DSWI-Anfangsabfall in %.
+  dswi_onset            DSWI-Abweichung zu Beginn in %.
+  dswi_slope            DSWI-Steigung in % je 30 Tage (nur Onset-Werte bis zum
+                        Monat; sonst NaN).
+  z_onset_{idx}, z_drop_{idx}   z mal 100 (Clip +-4000).
+  hist{W}_dswi          Median (DSWI-Residuum % / RMSE % des Pixels) mal 100 in
+                        den W Monaten vor t0 (W = 6, 12).
+  hist{W}_nbr, hist{W}_tcw   Median von z mal 100 im selben Fenster
+                        (NaN bei weniger als min_scenes_history Szenen).
+  hist_n{W}             Zahl gültiger DSWI-Szenen im Fenster.
+
+Replay-Raster je Kachel und Monat (Int16/Int32, vom Replay geschrieben):
+  disturbance_id_{YYYYMM}.tif     ID-Raster (Int32), 0 = keine Fläche.
+  pixel_assignment_{YYYYMM}.parquet   Zuordnung Pixel -> Fläche mit den Spalten
+                        tile, row, col, disturbance_id, month.
+  qualify_month_index_{YYYYMM}.tif   Erkennungsmonat je Pixel (Int16) =
+                        (Jahr-2000)*12 + (Monat-1); -32768 = nie qualifiziert
+                        (oder als Kandidat verfallen). Kumulativ.
+  n_periods_qualified_{YYYYMM}.tif   Zahl der Perioden mit Qualifikation seit
+                        Beginn bzw. seit dem letzten Verfall (Int16), zählt
+                        jede Periode mit Qualifikation, auch unbestätigte.
+
+3.3 disturbance_register.gpkg (GeoPackage, EPSG:3035)
+-----------------------------------------------------
+Layer disturbance_register (eine Zeile je Fläche, letzte bekannte Geometrie):
+  disturbance_id   Eindeutige, stabile ID der Fläche.
+  area_ha          Nettowaldfläche (Pixel * 0,01 ha) zum letzten Monat.
+  first_detected   Frühester Erkennungsmonat der Pixel der Fläche (YYYY-MM).
+                   Kann deutlich vor entry_month liegen.
+  entry_month      Monat, in dem die Fläche den Größenfilter bestand und eine
+                   ID bekam.
+  status           aktiv | archiviert | zusammengeführt | verschwunden.
+  merged_into      ID der Fläche, in die sie aufging (leer sonst).
+  split_from       ID der Fläche, aus der sie hervorging (leer sonst).
+  last_month       Letzter Monat mit Snapshot (letzter Monat, in dem sie
+                   existiert; bei aktiven der letzte Replay-Monat).
+  config_id, run_id  Herkunft.
+Layer disturbance_snapshots (eine Zeile je Fläche und aktivem Monat):
+  disturbance_id, month, Geometrie (as-of im Monat), n_pixels, area_ha.
+
+3.4 features.parquet (eine Zeile je Fläche und Monat; as-of)
+------------------------------------------------------------
+Aggregation über die Pixel der Fläche in physikalischen Einheiten (DSWI in %,
+z dimensionslos = Raster/100). Für jedes Pixelmerkmal M gibt es M_median,
+M_p10, M_p90, M_n_valid (und, wo eine Schwelle gilt, M_share). Bei weniger als
+min_valid_pixels gültigen Pixeln ist der Aggregatwert NaN (M_n_valid bleibt).
+
+Meta und Lage:
+  disturbance_id, month, year, config_id, features_id, run_id
+  centroid_x, centroid_y   Mittel der Pixelmittelpunkte (EPSG:3035).
+  block_id                 Gitterzelle ix_iy mit Kantenlänge block_size_m.
+  first_detected, entry_month, age_months (= month - first_detected),
+  in_core_tiles            true, wenn die Fläche Pixel in einer Kernkachel hat.
+
+Größe und Geometrie:
+  n_pixels (= Nettowaldpixel), n_pixels_forest (= n_pixels), area_ha
+  perimeter_m              Pixelkanten zwischen Fläche und Nicht-Fläche mal 10 m
+                           (Löcher eingeschlossen).
+
+Erkennung und Qualifikation:
+  npc_median, npc_share_ge2   Median bzw. Anteil >= 2 von n_periods_qualified
+                           (wie oft Pixel qualifiziert hatten).
+  n_vit_valid_share        Anteil der Pixel mit gültigem vit_thresholding im
+                           Monat.
+  vit_thresholding_{median,p10,p90,n_valid,share}   Periodenmedian-Abweichung
+                           (%) der Pixel im Monat; share = Anteil unter
+                           dswi_prc-Schwelle.
+
+Ereignismerkmale (erstes Ereignis je Pixel):
+  dswi_initial_drop_*, dswi_onset_* (inkl. share), dswi_slope_*
+  z_onset_{nbr,tcb,tcw}_*, z_drop_{nbr,tcb,tcw}_*
+  (Vorzeichen: bei Störung steigt TCB, NBR und TCW fallen.)
+
+Zustand der Periode (as-of im Monat):
+  z_event_{idx}_*, z_current_{idx}_*, z_n_scenes_{idx}_*   (idx nbr/tcb/tcw)
+
+Synchronität:
+  sync_span_days           P90 - P10 des confirm_date der Fußabdruckpixel
+                           (Spanne, in der die Pixel bestätigt wurden).
+  sync_share_first_month   Anteil der Pixel im frühesten Erkennungsmonat.
+
+Vorgeschichte (Fenster vor t0, Median der Pixelwerte):
+  hist6_dswi, hist6_nbr, hist6_tcw, hist12_dswi, hist12_nbr, hist12_tcw,
+  hist_n6, hist_n12
+
+Pulse Dynamic (einmal zum entry_month berechnet, danach konstant):
+  pulse_ref_month, pulse_n_total (Zahl Nachbarflächen im Radius),
+  pulse_n_window (Nachbarn mit first_detected im Fenster),
+  pulse (= n_window / n_total, NaN ohne Nachbarn), pulse_has_neighbors,
+  pulse_edge (1, wenn der Radius über die berechneten Kacheln hinausreicht).
+
+3.5 Statistiken
+---------------
+tile_month_stats.csv (je Kachel und Monat):
+  tile, month, config_id, features_id, run_id
+  footprint_pixels      Pixel im Fußabdruck.
+  new_pixels            im Monat neu bestätigte Pixel (Bestätigungsmonat).
+  n_disturbances        Zahl der Flächen in der Kachel.
+  size_p10/p50/p90/max  Flächengrößen (Pixel).
+  npc_1, npc_2, npc_ge3 Fußabdruckpixel nach n_periods_qualified.
+  time_{step}_s         Laufzeiten der Schritte.
+
+qualify_stats.csv (je Kachel und Monat; Pixelzahlen, 1 Pixel = 100 m2):
+  tile, month, config_id, run_id, max_value
+  n_mask_forest, n_mask_nonforest, n_mask_other_values, n_mask_nodata,
+  n_mask_missing        Waldmaske (Wald, Nichtwald, andere Werte, Nodata,
+                        fehlende Pixel der Kachel).
+  n_vit_valid           Pixel mit gültigem vit (weder 5000 noch -32768).
+  n_vit_neg             davon vit < 0; n_vit_neg_forest nur Wald.
+  n_qualified           Wald, vit <= max_value (vor Persistenz).
+  n_excluded_mask       vit <= max_value, aber kein Wald.
+  n_excluded_weak       Wald, max_value < vit < 0 (zu schwach).
+  n_positive            Wald, vit > 0.
+  n_new_in_footprint    im Monat neu bestätigte (neu im Fußabdruck).
+  h_-200_-195 ... h_-5_0   Histogramm der vit-Werte < 0 (Wald, 5er-Klassen).
+  n_qualified_t-25 ... t-50   Sensitivität: Zählung für andere Schwellen.
+  area_net_ha           Flächen nach Größenfilter in der Kachel (mit Maske).
+  area_nomask_ha        dasselbe ohne Waldmaske (nur Vergleich; gleiche
+                        Persistenz/Verfall/Barriere).
+
+3.6 Weitere Dateien (label_tools.py, nicht Teil von build_disturbances.py)
+-------------------------------------------------------------------------
+reference_labels.gpkg   Layer reference_labels (Polygone, EPSG:3035):
+                        Pflicht: class, date_from, date_to (YYYY-MM,
+                        einschließlich), Geometrie.
+                        Optional: label_id (ganze Zahl), source, confidence
+                        (hoch/mittel/niedrig), editor, comment, config_id.
+review_disturbances.gpkg  Layer review_disturbances (aktuelle Geometrie,
+                        disturbance_id, first_detected, area_ha,
+                        n_touching_refs) und die leere, editierbare Tabelle
+                        class_intervals (disturbance_id, month_from, month_to,
+                        class, confidence, source, editor, comment, mixed,
+                        config_id). Wird nicht überschrieben (zum Neuerzeugen
+                        zuerst umbenennen; class_intervals-Einträge vorher
+                        sichern).
+suggest_classes / check_intervals / build_training_table (Funktionen):
+                        Klassenvorschläge, Konfliktliste (overlap,
+                        outside_lifetime, no_label, invalid_class,
+                        invalid_range, unknown_id) und training_table.parquet
+                        (Merkmale + class + confidence; unklar_gemischt und
+                        mixed ausgeschlossen; keine Aufteilung in Train/Test).
+
+
+================================================================================
+4. BEKANNTE GRENZEN UND UNSICHERHEITEN
+================================================================================
+ - Das Verfahren ist ein Schwellenverfahren auf Residuen; Fehlalarme (z. B.
+   Dürre-/Saisoneffekte 2018) und Auslassungen (kleine, schleichende
+   Störungen) sind möglich. Validierung mit Referenzdaten steht aus.
+ - Der Fußabdruck ist kumulativ; erholte Pixel bleiben bis zur Archivierung
+   drin. Persistenz (k) und Verfall (X) dämpfen Rauschen, ihre Werte sind
+   Startwerte und nicht kalibriert.
+ - Mit Persistenz ist die Fläche tendenziell kleiner als die maximale
+   Ausdehnung (nur Pixel mit k Perioden in Folge).
+ - Das Referenzmodell ist statisch (kein Refit); Drift kann bei langen
+   Zeiträumen auftreten.
+ - Nicht an echten FORCE-/Docker-Läufen getestet: DIR_MASK-Ersatz im FORCE-Lauf
+   (use_in_force), Verhalten von Nichtwaldpixeln in FORCE-Ergebnissen.
+ - Datenlizenz: Sentinel-2 (Copernicus) - Quellenangabe erforderlich. Die
+   Waldmaske unterliegt der Lizenz ihrer Quelle. Referenzpolygone/Standorte
+   können sensible Koordinaten enthalten (nur mit Freigabe teilen).

@@ -1,4 +1,5 @@
 import os
+import re
 import numpy as np
 from datetime import datetime, date
 from dateutil.relativedelta import relativedelta
@@ -68,7 +69,29 @@ def process_point_timeseries(raster_tsi_path, raster_tss_path, points, save_fig,
 
 
 def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_whole, vit_whole,vit_period,mosaic,
-             times_std,start_date,end_date,period_length,process_folder,tsi_lst,tss_lst,points_path, skip_months, **kwargs):
+             times_std,start_date,end_date,period_length,process_folder,tsi_lst,tss_lst,points_path, skip_months,
+             extra_indices=(), sigma_min=None, min_scenes_current=2, asof_end=None, asof_out_root=None,
+             history_windows=(6, 12), min_scenes_history=3, **kwargs):
+    """
+    extra_indices: additional indices (e.g. ["nbr", "tcb", "tcw"], FORCE runs see force_harmonic) that are evaluated
+                   at the DSWI events (z_onset, z_drop per period); empty = DSWI features only.
+    sigma_min:     dict per index (index units, not scaled) with a lower limit for sigma, e.g. {"nbr": 0.02}; None = off.
+    min_scenes_current: minimum number of valid scenes in a period for z_current (median of z since t0 of the event).
+    asof_end:      ISO date (last day of a period, e.g. "2018-07-31"); None = previous behaviour (outputs unchanged).
+                   Set: all scenes after asof_end are discarded before every computation (as-of / replay mode, Model
+                   "notrend", reference period = fixed TSI model). Only the period ending on asof_end is computed and
+                   written, plus the first-event rasters (calculate_asof_rasters: confirm_date, t0_date, n_periods_confirmed,
+                   dswi_*, z_onset/z_drop, hist*) to {asof_out_root}/tiles/{tile}/asof_{YYYY-MM}/ (skip_months is ignored,
+                   no mosaic, no point plots, no model/sigma rasters). Existing asof folders are skipped, nothing is overwritten.
+    history_windows / min_scenes_history: look-back windows in months before t0 and minimum number of valid scenes (as-of only).
+    """
+    if asof_end:
+        if not asof_out_root:
+            raise ValueError("asof_end needs asof_out_root ({out_root}/{config_id}).")
+        if not (vit_period and "thresholding" in deviation):
+            raise ValueError("as-of mode needs vit_period=True and 'thresholding' in deviation.")
+        period_start, period_next = asof_period(asof_end, start_date, period_length)
+        asof_month = asof_end[:7]
 
     temp_folder = process_folder + "/temp"
     proc_folder = process_folder + "/results"
@@ -80,6 +103,11 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
 
     tsi_dict = {extract_xy(p): p for p in tsi_lst if extract_xy(p) is not None}
     tss_dict = {extract_xy(p): p for p in tss_lst if extract_xy(p) is not None}
+
+    extra_indices = list(extra_indices or [])
+    if extra_indices:
+        tss_idx_dict = {extract_xy(p): p for p in glob.glob(f"{temp_folder}/{project_name}/tiles_tss_idx/X*/*.tif")}
+        tsi_idx_dict = {extract_xy(p): p for p in glob.glob(f"{temp_folder}/{project_name}/tiles_tsi_idx/X*/*.tif")}
 
     common_keys = sorted(set(tsi_dict.keys()) & set(tss_dict.keys()))
     for key in sorted(set(tsi_dict.keys()) ^ set(tss_dict.keys())):
@@ -97,6 +125,9 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         print("###" * 10)
         print(f"TSI:  {raster_tsi}\nTSS:  {raster_tss}")
         final_output = raster_tss.replace(".tif", "_output")
+        if asof_end:
+            tile = re.search(r"X\d+_Y\d+", raster_tss).group(0)
+            final_output = os.path.join(asof_out_root, "tiles", tile, f"asof_{asof_month}")
         if os.path.exists(final_output):
             print("Output Folder in TSS aleady exists. Skipping Processing ...")
             continue
@@ -105,18 +136,33 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         output = final_output + "_tmp"
         if os.path.exists(output):
             shutil.rmtree(output)
-        os.mkdir(output)
+        os.makedirs(output)
 
         ## force mask / wald = 0, nodata sentinel = -9999
         residuals_nrt = None
 
-        raster_tss_data, dates_nrt, sens, _, __ = extract_data(raster_tss, with_std = False)
+        raster_tss_data, dates_nrt, sens, _, __ = extract_data(raster_tss, with_std = False, max_date=asof_end)
         raster_tsi_data, dates_tsi, sens, data_std, model = extract_data(raster_tsi, with_std = True)
 
-        model[np.isnan(model)] = -32768
-        write_output_raster(raster_tss, output, model, f"/model.tif", 1)
+        if not asof_end:
+            model[np.isnan(model)] = -32768
+            write_output_raster(raster_tss, output, model, f"/model.tif", 1)
         model = None
         gc.collect()
+
+        raster_tss_idx = raster_tsi_idx = None
+        if extra_indices:
+            raster_tss_idx = tss_idx_dict.get(key)
+            raster_tsi_idx = tsi_idx_dict.get(key)
+            if raster_tss_idx is None or raster_tsi_idx is None:
+                raise FileNotFoundError(f"tile {key}: TSS/TSI raster of the additional indices not found in "
+                                        f"{temp_folder}/{project_name}/tiles_tss_idx | tiles_tsi_idx (FORCE run incomplete?)")
+            # abort early if the dates of DSWI-TSS and index-TSS differ
+            with rasterio.open(raster_tss) as src:
+                n_times_total = src.count  # scenes per index in the index TSS (> len(dates_nrt) in as-of mode)
+            grid_dates = check_index_rasters(raster_tss_idx, raster_tsi_idx, extra_indices, dates_nrt, n_times_total)
+            if not asof_end:
+                write_index_model_sigma(raster_tss, raster_tsi_idx, output, extra_indices, len(grid_dates))
 
         nrt_raster_data = calculate_residuals(raster_tss_data, raster_tsi_data, dates_nrt, dates_tsi,prc_change)
 
@@ -133,6 +179,29 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         forest_mask = np.isnan(nrt_raster_data).all(axis=2)
         start_str = start_date.replace('-', '')
         end_str = end_date.replace('-', '')
+
+        if asof_end:
+            output_array_full, _ = get_output_array_full(nrt_raster_data, threshold)
+            calculate_event_features_period(
+                raster_tss=raster_tss, output=output, output_array_full=output_array_full,
+                nrt_raster_data=nrt_raster_data, dates_nrt=dates_nrt, forest_mask=forest_mask,
+                start_date=period_start, end_date=period_next, period_length=period_length, skip_months=[],
+                slope_scale_days=30, n_first_points=3, reset_valid_count=3, min_slope_points=3,
+                min_plateau_points=5, plateau_threshold=5, plateau_stable_changes=2, block_rows=100,
+                raster_tss_idx=raster_tss_idx, raster_tsi_idx=raster_tsi_idx, extra_indices=extra_indices,
+                sigma_min=sigma_min, min_scenes_current=min_scenes_current, n_times_idx=n_times_total if extra_indices else None)
+            calculate_vit_period(raster_tss, output, period_start, period_next, period_length, dates_nrt,
+                                 output_array_full, forest_mask, metrics, mode="thresholding",
+                                 skip_months=[], residuals=nrt_raster_data)
+            calculate_asof_rasters(
+                raster_tss, output, asof_month, output_array_full, nrt_raster_data, data_std, dates_nrt, forest_mask,
+                start_date, period_length, raster_tss_idx=raster_tss_idx, raster_tsi_idx=raster_tsi_idx,
+                extra_indices=extra_indices, sigma_min=sigma_min, history_windows=history_windows,
+                min_scenes_history=min_scenes_history, n_times_idx=n_times_total if extra_indices else None)
+            os.rename(output, final_output)
+            nrt_raster_data = output_array_full = None
+            gc.collect()
+            continue
 
         if "thresholding" in deviation:
             output_array_full, _ = get_output_array_full(nrt_raster_data, threshold)
@@ -164,7 +233,12 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
                     min_plateau_points=5,
                     plateau_threshold=5,
                     plateau_stable_changes=2,
-                    block_rows=100
+                    block_rows=100,
+                    raster_tss_idx=raster_tss_idx,
+                    raster_tsi_idx=raster_tsi_idx,
+                    extra_indices=extra_indices,
+                    sigma_min=sigma_min,
+                    min_scenes_current=min_scenes_current
                 )
                 calculate_vit_period(raster_tss, output, start_date, end_date, period_length, dates_nrt,
                                      output_array_full, forest_mask, metrics, mode="thresholding",
@@ -207,7 +281,7 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         nrt_raster_data = None
         gc.collect()
 
-    if mosaic == True:
+    if mosaic == True and not asof_end:
 
         if not os.path.exists(f"{proc_folder}"):
             os.makedirs(f"{proc_folder}")
@@ -230,7 +304,7 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
             else:
                 mosaic_rasters(mosaic_files, output_filename)
 
-    if not points_path:
+    if not points_path or asof_end:
         print("No points_path provided; skipping point time series visualization.")
     else:
         print("Starting point time series visualization")

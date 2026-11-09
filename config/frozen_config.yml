@@ -1,0 +1,61 @@
+# Eingefrorene Konfiguration: alles, was Störflächen bestimmt oder berechnet.
+# config_id = SHA-256 (12 Hex) über detection + footprint, features_id = SHA-256 (12 Hex) über features.
+# Werte mit "PLATZHALTER" sind nicht inhaltlich festgelegt (Default aus bzw. vorläufig).
+detection:
+  reference_period: ["2016-01-01", "2018-05-30"]   # TSI_DATE_RANGE (Referenzperiode des Harmonic Models)
+  model: notrend                                    # nur "notrend" (Zusatzindizes)
+  prc_change: true                                  # relative Residuen in %
+  times_std: 3
+  confirm_n: 3                                      # fest 3 (get_output_array_full), Laden bricht bei anderem Wert ab
+  reset_n: 3                                        # fest 3 (get_output_array_full / find_events), Laden bricht bei anderem Wert ab
+  step_days: 10                                     # Modellgitter des TSI, fest 10 (force_harmonic)
+  extra_indices: [nbr, tcb, tcw]
+  sigma_min: {nbr: null, tcb: null, tcw: null}      # Untergrenze von sigma je Index in Indexeinheiten, null = aus
+  min_scenes_current: 2
+footprint:
+  start_date: "2018-06-01"                          # Beginn des TSS-Zeitraums und des Replays
+  neighborhood: 8
+  min_pixels: 100                                   # Größenfilter (n_pixels >= min_pixels), 1 Pixel = 100 m²
+  lifetime_months: 24                               # danach status = archiviert
+  lifetime_reference: entry_month                   # Bezug der Lebensdauer: entry_month (Entstehung der Fläche mit ID) | first_detected (erstes qualifiziertes Pixel)
+  qualify:                                          # Qualifikation je Periode: vit_thresholding (Periodenmedian) <= max_value, Int16 (Nachkommastellen abgeschnitten)
+    source: vit_thresholding
+    max_value: -40
+    scope: period_median
+    min_consecutive_periods: 2                      # Persistenz: vit <= max_value in k aufeinanderfolgenden Perioden (1 = aus); Erkennungsmonat = erster Monat der Folge
+    candidate_expiry_months: 3                      # Kandidaten (qualifiziert, aber in keiner Fläche mit ID) verfallen nach X beobachteten Monaten ohne erneute Qualifikation; null = aus
+  forest_mask_ref:                                  # Waldmaske (1 = Wald, sonst 0), EPSG:3035, 10 m, auf dem FORCE-Gitter ausgerichtet
+    path: "/uge_mount/Freddy/harmonic_model/data/pefc/pipeline_test/waldmaske.tif"                               # GeoTIFF oder VRT; PLATZHALTER/fehlend = Abbruch
+    version: "v3.0"                            # freier String (Quelle und Stand); PLATZHALTER/fehlend = Abbruch
+    reference_note: "2018"                              # Freitext, z. B. Bezugsjahr der Maske
+    use_in_force: false                              # true: FORCE-Verarbeitungsmaske = AOI und Waldmaske; false: Maske wirkt nur im Fußabdruck
+    strict_coverage: false                          # true: Abbruch, wenn das Raster eine Kachel nur teilweise abdeckt
+  morphology:                                       # PLATZHALTER, Default aus
+    opening_px: 0
+    closing_px: 0
+    majority_filter: false
+    fill_holes_max_px: 0
+features:
+  share_thresholds:                                 # PLATZHALTER: Anteil der Pixel jenseits der Schwelle (TCB oberhalb, sonst unterhalb)
+    dswi_prc: -40.0
+    nbr: -3.0
+    tcw: -3.0
+    tcb: 3.0
+  min_valid_pixels: 30
+  perimeter_mode: "4edges_incl_holes"
+  history_windows_months: [6, 12]
+  min_scenes_history: 3
+  pulse:
+    radius_m: 5000
+    window_months: 12
+    count_archived: true
+  block_size_m: 20000
+  tile_buffer_rings: 1
+labels:
+  classes: [kahlhieb, kalamitaetshieb, kalamitaet, keine_stoerung, unklar_gemischt]
+  min_overlap_share: 0.8
+  review_scope: all                                 # all | touching_reference
+paths:                                              # beeinflussen config_id nicht
+  out_root: /uge_mount/Freddy/harmonic_model/disturbances
+  tile_list: /uge_mount/Freddy/harmonic_model/disturbances/tiles.txt   # eine Kachel je Zeile, z. B. X0069_Y0043
+  replay_end: "2022-12-31"                          # letzter Tag des letzten Replay-Monats

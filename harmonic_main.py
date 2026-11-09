@@ -12,6 +12,12 @@ import cProfile, pstats
 
 from force.force_harmonic_utils import *
 from utils.harmonic_utils import *
+from utils.config_utils import load_config, detection_params, init_output_dir
+
+# Pfad zur eingefrorenen Konfiguration (config/frozen_config.yml). Gesetzt: alle Detektionsparameter (Referenzperiode,
+# TSS-Zeitraum, times_std, extra_indices, ...) kommen aus der Konfiguration und überschreiben params/advanced_params.
+# None = Verhalten wie bisher. Das Ergebnis-Replay (as-of, Störflächen) startet build_disturbances.py.
+config_path = "config/frozen_config.yml"
 
 #### Default Index DSWI -> to change adjust .force/skel/dswi_harmonic*.py
 #### BNIR USED FOR DSWI, if harmonized with Landsat -> NIR must been changed in .force/skel/dswi_harmonic*.py
@@ -19,13 +25,13 @@ params = {
     #########################
     #########Basics##########
     #########################
-    "project_name": "force_test3", #Project Name that will be the name of output folder in temp & result subfolder test_full_tile_all_time
-    "aoi": "/uge_mount/Freddy/shapefiles/force_tile.shp", #Define Area of Interest as Shapefile
+    "project_name": "pefc_pipeline_test1", #Project Name that will be the name of output folder in temp & result subfolder test_full_tile_all_time
+    "aoi": "/uge_mount/Freddy/harmonic_model/data/pefc/pipeline_test/aoi_pipeline_test.shp", #Define Area of Interest as Shapefile
     "points_path": None,
 
     #TimeSeriesStack (TSS) --> Real Spectral Values
     "TSS_Sensors": "SEN2A SEN2B SEN2C", # SEN2A SEN2B LND04 LND05 LND07 LND08 LND09 Choose between Input Sensors
-    "TSS_DATE_RANGE": "2018-06-01 2018-11-30",# TimeRange for ChangeDetection. Will also be Prediction Time Range for TSI
+    "TSS_DATE_RANGE": "2018-06-01 2024-05-30",# TimeRange for ChangeDetection. Will also be Prediction Time Range for TSI
 
     #TimeSeriesInterpolation (TSI) --> Interpolated Spectral Values
     "TSI_Sensors": "SEN2A SEN2B SEN2C", # SEN2A SEN2B LND04 LND05 LND07 LND08 LND09 Choose between Input Sensors
@@ -48,9 +54,15 @@ params = {
     "times_std": 3, # Threshold for ChangeDetection (std * -x | cv * -x)
     # Define start and end dates and period length
     "start_date": "2018-06", # Starting Date for Period Calculation
-    "end_date": "2018-11", # End Date for Period Calculation
-    "period_length": 3, # # Time Range for Period Calculation
-    "skip_months": ['December'] # list with months that should be skipped. Empy list if all months should be used
+    "end_date": "2022-12", # End Date for Period Calculation
+    "period_length": 1, # # Time Range for Period Calculation
+    "skip_months": [], # list with months that should be skipped. Empty list if all months should be used
+
+    # Additional indices (Model "notrend" only), evaluated only at the time of the DSWI events (DSWI stays the only detector)
+    # per period: z_onset_{idx} / z_drop_{idx} (z = (x - model) / sigma, sigma = RMSE of the absolute residuals of the reference period)
+    "extra_indices": ["nbr", "tcb", "tcw"], # available: "nbr", "tcb", "tcg", "tcw"; empty list = DSWI only, no additional FORCE runs
+    "sigma_min": None, # lower limit of sigma per index in index units, e.g. {"nbr": 0.02, "tcb": 0.02, "tcw": 0.02}; None = off
+    "min_scenes_current": 2 # z_current (median of z from t0 of the event to the end of the period): minimum number of valid scenes in the period
     }
 
 advanced_params = {
@@ -95,6 +107,17 @@ def format_time(seconds):
 
 
 if __name__ == '__main__':
+    if config_path:
+        config = load_config(config_path)
+        config_params, config_advanced = detection_params(config)
+        params.update(config_params)
+        advanced_params.update(config_advanced)
+        out_dir, run_id = init_output_dir(
+            config, config_path,
+            input_paths={"aoi": params["aoi"], "process_folder": advanced_params["process_folder"],
+                         "force_dir": advanced_params["force_dir"], "project_name": params["project_name"]},
+            force_params={**params, **advanced_params})
+        print(f"config_id {out_dir.rstrip('/').split('/')[-1]}, run_id {run_id}, output: {out_dir}")
     #Uncomment the ones below for debugging purposses
     # profiler = cProfile.Profile()
     # profiler.enable()

@@ -16,3 +16,5 @@ rasterstats==0.19.0
 fastnanquantile==0.0.2
 pytest==8.4.1
 PyYAML==6.0.2
+
+pyarrow>=12,<16  # Parquet (features.parquet, Pixelzuordnung, training_table.parquet); in der Entwicklungsumgebung nicht installiert/ungetestet
