@@ -102,6 +102,7 @@ def build_compute_args(config: dict[str, Any]) -> tuple[dict[str, Any], dict[str
         "process_folder": runtime["process_folder"],
         "force_dir": runtime["force_dir"],
         "force_ard_dir": runtime.get("force_ard_dir"),
+        "force_mount_read_only": runtime.get("force_mount_read_only", False),
         "tsi_lst": runtime.get("tsi_lst"),
         "tss_lst": runtime.get("tss_lst"),
         "TSS_ABOVE_NOISE": filtering["tss_above_noise"],

@@ -71,8 +71,12 @@ def check_and_reproject_shapefile(shapefile_path, target_epsg=3035):
 def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_DATE_RANGE,Model,prc_change,process_folder,force_dir,TSS_ABOVE_NOISE,TSS_BELOW_NOISE,TSI_ABOVE_NOISE,TSI_BELOW_NOISE,hold,TSS_NTHREAD_READ,TSS_NTHREAD_COMPUTE,
                    TSS_NTHREAD_WRITE,TSS_BLOCK_SIZE,TSI_NTHREAD_READ,TSI_NTHREAD_COMPUTE,TSI_NTHREAD_WRITE,TSI_BLOCK_SIZE,**kwargs):
 
-    force_ard_dir = kwargs.get("force_ard_dir") or f"{force_dir}/C1/L2/ard"
-    force_dir = f"{force_dir}:{force_dir}"
+    force_host_dir = force_dir
+    force_ard_dir = kwargs.get("force_ard_dir") or f"{force_host_dir}/C1/L2/ard"
+    force_volume = f"{force_host_dir}:{force_host_dir}"
+    if kwargs.get("force_mount_read_only", False):
+        force_volume += ":ro"
+    docker_user = '-u "$(id -u):$(id -g)"'
     docker_tty = "-it" if hold else ""
     local_dir = f"{os.sep + process_folder.split(os.sep)[1]}:{os.sep + process_folder.split(os.sep)[1]}"
     scripts_skel = f"{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/force/skel"
@@ -90,7 +94,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{temp_folder}/{project_name}/datacube-definition.prj")
 
-    cmd = f"sudo docker run -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
+    cmd = f"sudo docker run -v {local_dir} -v {force_volume} {docker_user} davidfrantz/force:latest " \
            f"force-tile-extent {aoi} -d {force_skel} -a {temp_folder}/{project_name}/tile_extent.txt"
 
     run_force_command(cmd, hold)
@@ -102,7 +106,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     os.makedirs(f"{mask_folder}/{project_name}", exist_ok=True)
     shutil.copy(f"{force_skel}/datacube-definition.prj",f"{mask_folder}/{project_name}/datacube-definition.prj")
 
-    cmd = f"sudo docker run -v {local_dir} davidfrantz/force:latest " \
+    cmd = f"sudo docker run -v {local_dir} {docker_user} davidfrantz/force:latest " \
           f"force-cube -o {mask_folder}/{project_name} " \
           f"{aoi}"
 
@@ -110,7 +114,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
 
     ###mask mosaic
-    cmd = f"sudo docker run -v {local_dir} davidfrantz/force:latest " \
+    cmd = f"sudo docker run -v {local_dir} {docker_user} davidfrantz/force:latest " \
           f"force-mosaic {mask_folder}/{project_name}"
 
     run_force_command(cmd, hold)
@@ -131,7 +135,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
     tsa_param = f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm"
     param_cmd = (
-        f'sudo docker run -v {local_dir} -v {force_dir} -u "$(id -u):$(id -g)" '
+        f'sudo docker run -v {local_dir} -v {force_volume} {docker_user} '
         f'davidfrantz/force:latest force-parameter {tsa_param} UDF'
     )
     subprocess.run(['bash', '-lc', param_cmd], check=True)
@@ -193,7 +197,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Replace parameters in the file
     replace_parameters(f"{temp_folder}/{project_name}/dswi_harmonic_tss.prm", replacements)
 
-    cmd = f"sudo docker run {docker_tty} -v {local_dir} -v {force_dir} davidfrantz/force:latest " \
+    cmd = f"sudo docker run {docker_tty} -v {local_dir} -v {force_volume} {docker_user} davidfrantz/force:latest " \
           f"force-higher-level {temp_folder}/{project_name}/dswi_harmonic_tss.prm"
 
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}"])
@@ -250,7 +254,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
 
     tsi_param = f"{temp_folder}/{project_name}/dsw_harmonic_tsi.prm"
     param_cmd = (
-        f'sudo docker run -v {local_dir} -v {force_dir} -u "$(id -u):$(id -g)" '
+        f'sudo docker run -v {local_dir} -v {force_volume} {docker_user} '
         f'davidfrantz/force:latest force-parameter {tsi_param} UDF'
     )
     subprocess.run(['bash', '-lc', param_cmd], check=True)
@@ -295,7 +299,7 @@ def force_harmonic(project_name,aoi,TSS_Sensors,TSS_DATE_RANGE,TSI_Sensors,TSI_D
     # Replace parameters in the file
     replace_parameters(f"{temp_folder}/{project_name}/dsw_harmonic_tsi.prm", replacements)
 
-    cmd = f"sudo docker run {docker_tty} -v {local_dir} -v {force_dir} davidfrantz/force " \
+    cmd = f"sudo docker run {docker_tty} -v {local_dir} -v {force_volume} {docker_user} davidfrantz/force " \
           f"force-higher-level {temp_folder}/{project_name}/dsw_harmonic_tsi.prm"
     subprocess.run(['sudo', 'chmod', '-R', '777', f"{temp_folder}"])
     run_force_command(cmd, hold)

@@ -73,3 +73,12 @@ def test_build_compute_args_forwards_force_ard_dir():
     _, advanced_params = build_compute_args(config)
 
     assert advanced_params["force_ard_dir"] == "/force/C1/L2/ard"
+
+
+def test_build_compute_args_forwards_read_only_force_mount():
+    config = deepcopy(BASE_CONFIG)
+    config["runtime"]["force_mount_read_only"] = True
+
+    _, advanced_params = build_compute_args(config)
+
+    assert advanced_params["force_mount_read_only"] is True
