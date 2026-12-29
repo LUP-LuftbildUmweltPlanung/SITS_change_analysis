@@ -38,7 +38,7 @@ def forcepy_block(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     nir = np.argwhere(bandnames == b'NIR')[0][0]
     swir1 = np.argwhere(bandnames == b'SWIR1')[0][0]
 
-    # calculate DSWI ((Band 8 (NIR) + Band 3 (Green)) / (Band 11 (SWIR1) + Band 4 (Red)))
+    # calculate DWSI ((Band 8 (NIR) + Band 3 (Green)) / (Band 11 (SWIR1) + Band 4 (Red)))
     #dswi = np.nansum(inarray[:, [0, 2]], axis=1) / np.nansum(inarray[:, [1, 3]], axis=1)
     #dswi = np.sum(inarray[:, [green, nir]], axis=1) / np.sum(inarray[:, [red, swir1]], axis=1)
     #dswi = (inarray[:, nir,:,:] + inarray[:, green,:,:]) / (inarray[:, swir1,:,:] + inarray[:, red,:,:])

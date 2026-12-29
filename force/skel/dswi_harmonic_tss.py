@@ -60,7 +60,7 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     #swir2 = np.argwhere(bandnames == b'SWIR2')[0][0]
 
     vals = inarray[valid,:]
-    # # calculate DSWI ((Band 8 (NIR) + Band 3 (Green)) / (Band 11 (SWIR1) + Band 4 (Red)))
+    # # calculate DWSI ((Band 8 (NIR) + Band 3 (Green)) / (Band 11 (SWIR1) + Band 4 (Red)))
     # dswi = (vals[:,nir] + vals[:,green]) / (vals[:,swir1] + vals[:,red])
     # # NBR = (BNIR - SWIR2) / (BNIR + SWIR2)
     # nbr = (vals[:, bnir] - vals[:, swir2]) / (vals[:, bnir] + vals[:, swir2])
@@ -74,7 +74,7 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     # rendvi1 = (vals[:, re1] - vals[:, red]) / (vals[:, re1] + vals[:, red])
     # # RENDVI2 = (RE2 - RED) / (RE2 + RED)
     # rendvi2 = (vals[:, re2] - vals[:, red]) / (vals[:, re2] + vals[:, red])
-    # # DSWI = (BNIR + GREEN) / (SWIR1 + RED)
+    # # DWSI = (BNIR + GREEN) / (SWIR1 + RED)
     #dswi = (vals[:, bnir] + vals[:, green]) / (vals[:, swir1] + vals[:, red])
     dswi = (vals[:, nir] + vals[:, green]) / (vals[:, swir1] + vals[:, red])
     # # MSI = SWIR1 / BNIR
@@ -88,4 +88,9 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     #             (vals[:, bnir] - vals[:, red]) / (vals[:, bnir] + vals[:, red]))
 
 
-    outarray[valid]= dswi*100
+    # DWSI outside +-5 is no vegetation signal (same valid range as the TSI training) -> nodata.
+    # This also prevents int16 overflow/wrap-around (|DWSI*100| > 32767) and undefined NaN/inf casts.
+    # Truncation (no rounding) is kept on purpose: the TSI UDF truncates as well -> no relative bias.
+    dswi_scaled = dswi * 100
+    dswi_scaled[~(np.isfinite(dswi) & (np.abs(dswi) < 5))] = nodata
+    outarray[valid] = dswi_scaled.astype(np.int16)

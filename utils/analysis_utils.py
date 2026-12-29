@@ -152,8 +152,10 @@ def calculate_vit_period(raster_tss, output, start_date, end_date, period_length
         sm_split = start_month.split(" ")
         em_split = end_month.split(" ")
 
+        # only the START month of the period is checked (see skip_months in harmonic_main.py);
+        # the whole period is skipped, observations of that month stay in all other periods
         if sm_split[0] in skip_months:
-            print(f"period started with {sm_split[0]} – skipped.")
+            print(f"period {start_month} - {end_month} starts in {sm_split[0]} (skip_months) – skipped.")
             date = (datetime.strptime(date, '%Y-%m') + relativedelta(months=period_length)).strftime('%Y-%m')
             continue
 

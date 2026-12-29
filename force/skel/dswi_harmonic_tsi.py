@@ -54,7 +54,7 @@ RMSE_SCALE = 10  # std band is stored as Int16 -> 0.1 resolution; divide by RMSE
 
 
 def residual_std(ytrain, y_fitted, n_params):
-    """Std of the residuals in DSWI * 100 (same unit as the output), corrected for the degrees of freedom."""
+    """Std of the residuals in DWSI * 100 (same unit as the output), corrected for the degrees of freedom."""
     r = (ytrain - y_fitted) * 100
     dof = max(len(r) - n_params, 1)
     return np.sqrt(np.nansum(r ** 2) / dof)
@@ -105,7 +105,7 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     # rendvi1 = (inarray[:, re1] - inarray[:, red]) / (inarray[:, re1] + inarray[:, red])
     # # RENDVI2 = (RE2 - RED) / (RE2 + RED)
     # rendvi2 = (inarray[:, re2] - inarray[:, red]) / (inarray[:, re2] + inarray[:, red])
-    # # DSWI = (BNIR + GREEN) / (SWIR1 + RED)
+    # # DWSI = (BNIR + GREEN) / (SWIR1 + RED)
     #dswi = (inarray[:, bnir] + inarray[:, green]) / (inarray[:, swir1] + inarray[:, red])
     dswi = (inarray[:, nir] + inarray[:, green]) / (inarray[:, swir1] + inarray[:, red])
     # # MSI = SWIR1 / BNIR

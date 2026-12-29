@@ -42,7 +42,7 @@ def forcepy_pixel(inarray, outarray, dates, sensors, bandnames, nodata, nproc):
     nir = np.argwhere(bandnames == b'NIR')[0][0]
     swir1 = np.argwhere(bandnames == b'SWIR1')[0][0]
 
-    # calculate DSWI ((Band 8 (NIR) + Band 3 (Green)) / (Band 11 (SWIR1) + Band 4 (Red)))
+    # calculate DWSI ((Band 8 (NIR) + Band 3 (Green)) / (Band 11 (SWIR1) + Band 4 (Red)))
     dswi = (inarray[:,nir] + inarray[:,green]) / (inarray[:,swir1] + inarray[:,red])
     print(dswi)
     print(dates)

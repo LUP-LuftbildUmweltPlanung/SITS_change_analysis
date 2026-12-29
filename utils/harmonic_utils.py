@@ -68,7 +68,8 @@ def process_point_timeseries(raster_tsi_path, raster_tss_path, points, save_fig,
 
 
 def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_whole, vit_whole,vit_period,mosaic,
-             times_std,start_date,end_date,period_length,process_folder,tsi_lst,tss_lst,points_path, skip_months, **kwargs):
+             times_std,start_date,end_date,period_length,process_folder,tsi_lst,tss_lst,points_path, skip_months,
+             TSS_DATE_RANGE=None, **kwargs):
 
     temp_folder = process_folder + "/temp"
     proc_folder = process_folder + "/results"
@@ -131,8 +132,14 @@ def harmonic(project_name,prc_change,deviation,metrics, trend_whole, firstdate_w
         threshold = abs(data_std * times_std)
         # get forest mask lately ... assumption that all values in z dimension are nan
         forest_mask = np.isnan(nrt_raster_data).all(axis=2)
-        start_str = start_date.replace('-', '')
-        end_str = end_date.replace('-', '')
+        # vit_whole covers the whole TSS period -> file names use the TSS date range (YYYYMM_YYYYMM);
+        # falls back to the first/last observation date of the TSS raster if no range is given
+        if TSS_DATE_RANGE:
+            tss_start, tss_end = TSS_DATE_RANGE.split()
+        else:
+            tss_start, tss_end = dates_nrt[0], dates_nrt[-1]
+        start_str = tss_start[:7].replace('-', '')
+        end_str = tss_end[:7].replace('-', '')
 
         if "thresholding" in deviation:
             output_array_full, _ = get_output_array_full(nrt_raster_data, threshold)
