@@ -25,13 +25,13 @@ params = {
     #########################
     #########Basics##########
     #########################
-    "project_name": "pefc_pipeline_test1", #Project Name that will be the name of output folder in temp & result subfolder test_full_tile_all_time
-    "aoi": "/uge_mount/Freddy/harmonic_model/data/pefc/pipeline_test/aoi_pipeline_test.shp", #Define Area of Interest as Shapefile
+    "project_name": "pefc_pipeline_test2", #Project Name that will be the name of output folder in temp & result subfolder test_full_tile_all_time
+    "aoi": "/uge_mount/Freddy/harmonic_model/data/pefc/pipeline_test/aoi_pipeline_test2.shp", #Define Area of Interest as Shapefile
     "points_path": None,
 
     #TimeSeriesStack (TSS) --> Real Spectral Values
     "TSS_Sensors": "SEN2A SEN2B SEN2C", # SEN2A SEN2B LND04 LND05 LND07 LND08 LND09 Choose between Input Sensors
-    "TSS_DATE_RANGE": "2018-06-01 2024-05-30",# TimeRange for ChangeDetection. Will also be Prediction Time Range for TSI
+    "TSS_DATE_RANGE": "2018-06-01 2024-12-31",# TimeRange for ChangeDetection. Will also be Prediction Time Range for TSI
 
     #TimeSeriesInterpolation (TSI) --> Interpolated Spectral Values
     "TSI_Sensors": "SEN2A SEN2B SEN2C", # SEN2A SEN2B LND04 LND05 LND07 LND08 LND09 Choose between Input Sensors
@@ -54,7 +54,7 @@ params = {
     "times_std": 3, # Threshold for ChangeDetection (std * -x | cv * -x)
     # Define start and end dates and period length
     "start_date": "2018-06", # Starting Date for Period Calculation
-    "end_date": "2022-12", # End Date for Period Calculation
+    "end_date": "2024-12", # End Date for Period Calculation
     "period_length": 1, # # Time Range for Period Calculation
     "skip_months": [], # list with months that should be skipped. Empty list if all months should be used
 

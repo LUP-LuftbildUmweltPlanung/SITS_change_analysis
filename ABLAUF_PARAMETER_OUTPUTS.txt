@@ -258,6 +258,26 @@ min_overlap_share  Mindestanteil der Flächengeometrie, den Referenzen einer
 review_scope       all: alle Flächen im Review-Layer; touching_reference: nur
                    Flächen, die ein Referenzpolygon berühren.
 
+2.4a Abschnitte pixel_state und reference (pixel_state.py; NICHT in config_id, sondern in state_id)
+-----------------------------------------------------------------------------------------------
+Alle Werte sind PLATZHALTER (nicht fachlich festgelegt). state_id = SHA-256 (12 Hex) über pixel_state
+(ohne enabled und model.path) plus SHA-256 der Modelldatei; Ausgaben unter {out_root}/{config_id}/state/{state_id}/.
+enabled            true: build_disturbances.py rechnet nach dem Replay Pixelzustand, Räumungsobjekte, Referenzvergleich.
+features           Merkmale in fester Reihenfolge (Rastermerkmale, months_since_qualify, {name}_focal).
+focal              Fokalmittel (size ungerade, stat mean) über Pixel derselben disturbance_id, NaN-bewusst.
+sampling           inner_buffer_px, harvest_buffer_months, max_months_after_harvest, training_cap_pixels_per_polygon,
+                   month_stride, seed, weighting (polygon_equal | none), min_polygons_per_state.
+cv                 group_kfold über block_id, n_splits (wird bei weniger Blöcken reduziert, Warnung).
+model              type (decision_tree | logistic_regression | random_forest), params, path (.joblib, nach dem
+                   Training manuell setzen), allow_foreign_model (false: Modell nur mit passender config_id).
+thresholds         p >= p_high entfernt, p <= p_low steht, dazwischen unklar (nicht automatisch gewählt, siehe threshold_scan.csv).
+smoothing          majority (size, min_decided, majority_share), removal_min_consecutive_months, allow_recovery.
+core_buffer_px     Kernpixel: Fenster (2n+1)² mit derselben disturbance_id. shares.min_core_valid: Mindestzahl Kernpixel mit Zustand 1/2.
+objects            cohort_bin_months, min_pixels (is_small), core_buffer_px (Erosion für Aggregate), min_valid_pixels.
+reference          path, layer, class_field, date_from_field, date_to_field (YYYY-MM, einschließlich), region_field, class_map.
+                   Klassen kalamitaet, kalamitaetshieb, kahlhieb; Hieb: date_from = Erntemonat, date_to optional;
+                   kalamitaet: Bestand sicher in [date_from, date_to] (beide Pflicht), danach kein Zustand abgeleitet.
+
 2.5 Abschnitt paths (keine Wirkung auf config_id)
 --------------------------------------------------
 out_root           Ausgabewurzel (Ordner {out_root}/{config_id}/).
@@ -461,6 +481,18 @@ suggest_classes / check_intervals / build_training_table (Funktionen):
                         mixed ausgeschlossen; keine Aufteilung in Train/Test).
 
 
+3.7 Pixelzustand und Räumungsobjekte (pixel_state.py, removal_objects.py; siehe README 2.10)
+-----------------------------------------------------------------------------------------
+{root}/pixel_eval/{run_id}/   pixel_samples.parquet, sample_report.csv, cv_metrics.csv, area_error.csv (+ _polygon_month),
+                        feature_summary.csv, oof_predictions.parquet, threshold_scan.csv
+{root}/models/                pixel_state_{sha8}.joblib und .json (Merkmale, config_id, Statistik, Versionen, SHA-256, Regeln)
+{root}/state/{state_id}/      tiles/{tile}/state_{YYYYMM}.tif (Int16: 1 steht, 2 entfernt, 3 unklar, 5000 Wald außerhalb, -32768 Nodata),
+                        p_removed_{YYYYMM}.tif (p x 1000), removal_month_index_{YYYYMM}.tif ((Jahr-2000)*12+(Monat-1)),
+                        removal_run_{YYYYMM}.tif, removal_run_start_{YYYYMM}.tif (Wiederaufnahme); area_state.parquet, state_stats.csv,
+                        area_error_state.csv, post_window_state.csv, post_window_candidates.csv, removal_objects.gpkg,
+                        object_features.parquet, state_config.json, provenance_{run_id}.json
+
+
 ================================================================================
 4. BEKANNTE GRENZEN UND UNSICHERHEITEN
 ================================================================================
@@ -479,3 +511,6 @@ suggest_classes / check_intervals / build_training_table (Funktionen):
  - Datenlizenz: Sentinel-2 (Copernicus) - Quellenangabe erforderlich. Die
    Waldmaske unterliegt der Lizenz ihrer Quelle. Referenzpolygone/Standorte
    können sensible Koordinaten enthalten (nur mit Freigabe teilen).
+ - Pixelzustand (steht/entfernt): Platzhalterwerte, nicht an realen Referenzdaten kalibriert oder validiert. Der Räumungsmonat ist
+   nach unten durch den Eintrittsmonat in eine Störfläche begrenzt; die Population sind nur Pixel in Störflächen; Randpixel und
+   die Grauphase um die Ernte sind unsicher. Nur mit synthetischen Rastern getestet (kein FORCE-Lauf).

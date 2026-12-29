@@ -28,7 +28,7 @@ footprint:
     path: "/uge_mount/Freddy/harmonic_model/data/pefc/pipeline_test/waldmaske.tif"                               # GeoTIFF oder VRT; PLATZHALTER/fehlend = Abbruch
     version: "v3.0"                            # freier String (Quelle und Stand); PLATZHALTER/fehlend = Abbruch
     reference_note: "2018"                              # Freitext, z. B. Bezugsjahr der Maske
-    use_in_force: false                              # true: FORCE-Verarbeitungsmaske = AOI und Waldmaske; false: Maske wirkt nur im Fußabdruck
+    use_in_force: true                              # true: FORCE-Verarbeitungsmaske = AOI und Waldmaske; false: Maske wirkt nur im Fußabdruck
     strict_coverage: false                          # true: Abbruch, wenn das Raster eine Kachel nur teilweise abdeckt
   morphology:                                       # PLATZHALTER, Default aus
     opening_px: 0
@@ -46,7 +46,7 @@ features:
   history_windows_months: [6, 12]
   min_scenes_history: 3
   pulse:
-    radius_m: 5000
+    radius_m: 2000
     window_months: 12
     count_archived: true
   block_size_m: 20000
@@ -58,4 +58,28 @@ labels:
 paths:                                              # beeinflussen config_id nicht
   out_root: /uge_mount/Freddy/harmonic_model/disturbances
   tile_list: /uge_mount/Freddy/harmonic_model/disturbances/tiles.txt   # eine Kachel je Zeile, z. B. X0069_Y0043
-  replay_end: "2022-12-31"                          # letzter Tag des letzten Replay-Monats
+  replay_end: "2024-12-31"                          # letzter Tag des letzten Replay-Monats
+pixel_state:                                        # PLATZHALTER: alle Werte nicht fachlich festgelegt. Geht NICHT in config_id ein (die Flächen ändern sich nicht), sondern in state_id (+ SHA-256 der Modelldatei)
+  enabled: false                                    # true: build_disturbances.py rechnet nach dem Replay Pixelzustand, Räumungsobjekte und Referenzvergleich
+  features: [z_current_nbr, z_current_tcb, z_current_tcw, vit_thresholding, dswi_onset, z_onset_nbr, z_onset_tcb, z_onset_tcw, months_since_qualify]   # months_since_qualify = Monat t - qualify_month_index; {name}_focal = Fokalmittel von name (nur für Namen aus focal.features)
+  focal: {features: [z_current_nbr, z_current_tcw], size: 3, stat: mean}   # Fokalmittel über Pixel derselben disturbance_id, NaN-bewusst
+  sampling: {population: in_disturbance, inner_buffer_px: 1, harvest_buffer_months: 1, max_months_after_harvest: 24,
+             training_cap_pixels_per_polygon: 500, month_stride: 1, seed: 42, weighting: polygon_equal, min_polygons_per_state: 10}
+  cv: {type: group_kfold, group: block_id, n_splits: 5}
+  model: {type: decision_tree, params: {max_depth: 3, class_weight: balanced}, path: null, allow_foreign_model: false}   # type: decision_tree | logistic_regression | random_forest; path (.joblib) nach dem Training manuell setzen
+  thresholds: {p_low: 0.3, p_high: 0.7}             # p >= p_high: entfernt, p <= p_low: steht, dazwischen: unklar
+  smoothing:
+    majority: {enabled: true, size: 3, min_decided: 4, majority_share: 0.5}
+    removal_min_consecutive_months: 2
+    allow_recovery: false
+  core_buffer_px: 1
+  objects: {cohort_bin_months: 1, min_pixels: 10, core_buffer_px: 1, min_valid_pixels: 10}
+  shares: {min_core_valid: 10}
+reference:                                          # Referenzpolygone (pixelscharf, je Zustand getrennt); geht nicht in config_id ein
+  path: /uge_mount/Freddy/harmonic_model/data/pefc/pipeline_test/reference_labels.gpkg   # PLATZHALTER
+  layer: reference_labels
+  class_field: class
+  date_from_field: date_from                        # YYYY-MM, einschließlich
+  date_to_field: date_to                            # YYYY-MM, einschließlich (anderer Feldname in den Daten, z. B. date_end: hier eintragen)
+  region_field: null                                # optional
+  class_map: null                                   # Feldwert -> kalamitaet | kalamitaetshieb | kahlhieb; null = Default (gleichnamige ASCII-Werte, zusätzlich Kalamität/Kalamitätshieb, ohne Beachtung der Groß-/Kleinschreibung)

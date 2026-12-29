@@ -13,6 +13,8 @@ Monate als 'YYYY-MM'. Ausgaben unter {out_root}/{config_id}/ (nichts wird übers
   features.parquet            eine Zeile je Fläche und Monat
   qualify_stats.csv           Qualifikationsstatistik je Kachel und Monat
   tile_month_stats.csv        Monatsstatistik je Kachel
+Optional nach dem Replay (pixel_state.enabled, siehe pixel_state.py und removal_objects.py): state/{state_id}/ mit Pixelzustand, Räumungsmonat,
+Anteil entfernt je Fläche und Räumungsobjekten; die Flächen und alle obigen Ausgaben bleiben unverändert.
 """
 import os
 import re
@@ -54,6 +56,9 @@ QUALIFY_MONTH_BASE = 2000 * 12       # qualify_month_index = (Jahr - 2000) * 12 
 SENSITIVITY_T = (-25, -30, -35, -40, -45, -50)
 STATUS_ACTIVE, STATUS_ARCHIVED = "aktiv", "archiviert"
 STATUS_MERGED, STATUS_VANISHED = "zusammengeführt", "verschwunden"   # Erweiterung: nicht mehr aktive, nicht eingefrorene IDs
+
+ID_RASTER = "disturbance_id_{P}.tif"                  # ID-Raster je Kachel und as-of-Monat (P = YYYYMM)
+QUALIFY_RASTER = "qualify_month_index_{P}.tif"        # kumulativer Erkennungsmonat (Int16, -32768 = nie)
 
 # Pixelmerkmale der Aggregation: (Spaltenname, Dateiname-Vorlage, Art)
 # Vorlagen: {idx} Index, {P} Periode YYYYMM (period_length 1); Art: dswi (%), z (Raster = z * 100), count
@@ -763,13 +768,16 @@ def tile_info_from_rasters(out_root, tiles, month):
     return info
 
 
+def asof_raster_path(out_root, tile, month, template):
+    """Pfad eines as-of-Rasters einer Kachel: out_root/tiles/{tile}/asof_{YYYY-MM}/{template mit P = YYYYMM}."""
+    return os.path.join(out_root, "tiles", tile, f"asof_{month}", template.format(P=month.replace("-", "")))
+
+
 def read_asof_arrays(out_root, tile, month, names):
     """Liest die vorhandenen as-of-Raster (Name -> Array); fehlende Dateien fehlen im Ergebnis."""
-    folder = os.path.join(out_root, "tiles", tile, f"asof_{month}")
-    period = month.replace("-", "")
     arrays = {}
     for name, template in names.items():
-        path = os.path.join(folder, template.format(P=period))
+        path = asof_raster_path(out_root, tile, month, template)
         if os.path.exists(path):
             with rasterio.open(path) as src:
                 arrays[name] = src.read(1)
@@ -785,7 +793,7 @@ def write_month_outputs(out_root, tile, month, ids, transform, crs, qualificatio
     folder = os.path.join(out_root, "tiles", tile, f"asof_{month}")
     os.makedirs(folder, exist_ok=True)
     period = month.replace("-", "")
-    raster_path = os.path.join(folder, f"disturbance_id_{period}.tif")
+    raster_path = os.path.join(folder, ID_RASTER.format(P=period))
     table_path = os.path.join(folder, f"pixel_assignment_{period}.parquet")
     arrays = {raster_path: (ids, "int32", 0)}
     for name, array in (qualification or {}).items():
@@ -1011,3 +1019,14 @@ if __name__ == "__main__":
     available = {os.path.basename(p) for p in glob.glob(os.path.join(out_root, "tiles", "X*"))}
     tiles = tile_names_with_buffer(core, config["features"]["tile_buffer_rings"], available)
     run_replay(config, out_root, tiles, core, months, params["extra_indices"], run_id)
+    # Optional (pixel_state.enabled, Default false): Pixelzustand steht/entfernt, Räumungsobjekte und Referenzvergleich nach dem Replay.
+    # Das Modell (pixel_state.model.path) muss vorher mit pixel_state.train_pixel_model erzeugt und in der Konfiguration eingetragen sein.
+    if (config.get("pixel_state") or {}).get("enabled"):
+        import pixel_state
+        import removal_objects
+        state_dir, _, _ = pixel_state.apply_pixel_state(config, out_root, tiles, months, run_id)
+        removal_objects.build_removal_objects(config, out_root, state_dir, tiles, months)
+        if os.path.exists(config["reference"]["path"]):
+            pixel_state.evaluate_state_vs_reference(config, out_root, state_dir, tiles, months)
+        else:
+            print(f"reference.path {config['reference']['path']} fehlt - Referenzvergleich übersprungen.")

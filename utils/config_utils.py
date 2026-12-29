@@ -49,6 +49,19 @@ def features_id(config):
     return _hash(config, ("features",))
 
 
+def state_id(config, model_sha256):
+    """
+    Erste 12 Hex-Zeichen von SHA-256 über den kanonisierten Abschnitt pixel_state (ohne enabled und model.path, beide ändern keine
+    Ergebnisse) plus SHA-256 der Modelldatei. Die Flächen ändern sich durch pixel_state nicht, daher geht der Abschnitt nicht in
+    config_id ein; Ausgaben liegen unter {out_root}/{config_id}/state/{state_id}/.
+    """
+    section = copy.deepcopy(config.get("pixel_state") or {})
+    section.pop("enabled", None)
+    (section.get("model") or {}).pop("path", None)
+    text = json.dumps({"pixel_state": _canonical(section), "model_sha256": model_sha256}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
 def load_config(path):
     """
     Liest und prüft die YAML-Konfiguration. confirm_n, reset_n und step_days sind im Code fest (3, 3, 10):
