@@ -13,8 +13,8 @@ import cProfile, pstats
 from force.force_harmonic_utils import *
 from utils.harmonic_utils import *
 
-#### Default Index DSWI -> to change adjust .force/skel/dswi_harmonic*.py
-#### BNIR USED FOR DSWI, if harmonized with Landsat -> NIR must been changed in .force/skel/dswi_harmonic*.py
+#### Default Index DWSI -> to change adjust .force/skel/dswi_harmonic*.py
+#### BNIR USED FOR DWSI, if harmonized with Landsat -> NIR must been changed in .force/skel/dswi_harmonic*.py
 params = {
     #########################
     #########Basics##########
@@ -35,8 +35,9 @@ params = {
     ##HARMONIC Postprocessing##
     ###########################
     "prc_change": True, # way of analyse change in spectral value related to harmonic model prediction
-    # False --> residual change [threshold --> std of harmonic reference period]
-    # True --> relative change in percent [threshold --> coefficient of variation - (std / mean ) * 100]
+    # False --> residual change in DWSI * 100 [threshold --> times_std * RMSE of the harmonic model in the reference period (dof-corrected)]
+    # True --> relative change in percent [threshold --> times_std * relative RMSE in % of the harmonic model in the reference period
+    #          (RMSE of (observation - model) / model * 100, dof-corrected); NOT the coefficient of variation]
     "deviation": ["thresholding", "raw"], # "safe", "thresholding", "raw" ## "thresholding": anomaly cleaning (3 times lower/higher threshold) will be applied; "safe": residuals will be safed and further processes skipped; "raw": raw residuals will be used for further processes; it's possible to input multiple options
     "metrics": ["median"], # available metrics: "p10_p90", "median, mean"
     "trend_whole": False,
@@ -50,7 +51,11 @@ params = {
     "start_date": "2018-06", # Starting Date for Period Calculation
     "end_date": "2018-11", # End Date for Period Calculation
     "period_length": 3, # # Time Range for Period Calculation
-    "skip_months": ['December'] # list with months that should be skipped. Empy list if all months should be used
+    # English month names (e.g. ['December']). A period is skipped completely (no vit_period file) if it STARTS in one of these months.
+    # Only the start month of a period is checked: observations of these months are still used in other periods
+    # (e.g. Oct-Dec with 'December' is not skipped) and in vit_whole / firstdate_whole / threshold detection.
+    # Periods start at start_date + n * period_length. Empty list [] --> no period is skipped
+    "skip_months": ['December']
     }
 
 advanced_params = {

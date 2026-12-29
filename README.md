@@ -48,9 +48,23 @@ Metrics that can be computed:
 - median: Median over all residuals within time period is computed.
 - mean: The cumulative sums of positive and negative residuals are compared. The mean is then calculated for the residuals with the larger cumulative sum.
   
-Output Values:  
-9999: areas with no disturbance & areas outside of AOI  
-5000: no valid data available within time range
+Output Values (Int16, nodata = -32768):  
+-32768 (nodata): areas outside of AOI and pixels without any valid observation (e.g. permanent clouds) or without a valid harmonic model  
+5000: valid pixel, but nothing detected (no disturbance exceeding the threshold in the time range)  
+other values: metric of the residuals, clipped to -200 ... 200 (in % for `prc_change = True`, otherwise in DWSI * 100)
+
+The threshold for a disturbance is `times_std` x the RMSE of the harmonic model in the reference period
+(`prc_change = True`: relative RMSE in %, `prc_change = False`: RMSE in DWSI * 100). It is not a coefficient of variation.
+
+Periods (`vit_period`) start at `start_date` and follow in steps of `period_length` months while the start is before `end_date`.
+With `skip_months` (English month names, e.g. `['December']`) a period is skipped completely if it **starts** in one of
+these months. Only the start month is checked: observations of these months are still used in other periods, in `vit_whole`,
+in `firstdate_whole` and for the detection of disturbances (3 consecutive observations).
+
+Output file names: `vit_<start>_<end>_<mode>_<metric>_v3.tif` (`<mode>` = `thresholding` or `raw`).
+For periods (`vit_period`) `<start>`/`<end>` are the first and last month of the period (YYYYMM),
+for the whole time range (`vit_whole`) they are the first and last month of the TSS date range (`TSS_DATE_RANGE`).
+In the `vit_whole` files the mode appears as `threshold` instead of `thresholding`.
 
 
 ### 2.2 Workflow
